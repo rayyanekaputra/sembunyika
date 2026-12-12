@@ -218,6 +218,7 @@ src/sembunyika/
   widgets/      side, health box, proxy list + detail panel, apps list, launch dialog,
                 live log, copy menu, popups
 tests/          unittest, fake servers on 127.0.0.1 (no internet)
+demo/           vhs tapes + gifs for the readme (run with SEMBUNYIKA_HIDE_IP=1)
 ```
 
 `proxy_tester.py` in the repo root was the prototype; it's no longer used.
@@ -240,6 +241,10 @@ status lives in `PLAN.md` (progress table): 1, 2, 3, 4, 5, 6 and 8 are done; 7 a
 
 ## known gotchas
 
+- `ping` never works through a proxy: icmp isn't tcp, and ping is a capability binary so `LD_PRELOAD` is ignored. users should test with curl or the `t` key.
+- after a launch the tui jumps to the apps tab by itself; demo tapes must not press `tab` there.
+- never show the user's real ip or home path in demos or commits: use `SEMBUNYIKA_HIDE_IP=1`, and `tilde()` for paths in notices.
+
 - free proxies are often dead, slow, transparent (leak your real ip) or tampering. compare each exit ip with the real ip and flag leaks.
 - some http proxies answer with chunked bodies; the tester must handle `Transfer-Encoding: chunked`.
 - `socks5h` vs `socks5`: resolve hostnames on the proxy side, or dns leaks.
@@ -257,5 +262,8 @@ status lives in `PLAN.md` (progress table): 1, 2, 3, 4, 5, 6 and 8 are done; 7 a
 - force mode: try snap firefox inside the namespace (untested), check it runs as the user
 - force mode: confirm `ip route` on the host is unchanged while running
 - firefox https inspection needs `certutil` (libnss3-tools); maybe offer a hint in the health box
+- readme: verify the binary name inside `tun2socks-linux-amd64.zip`
+- maybe: a hint when the launched command is `ping` (proxies can't carry icmp)
+- maybe: the burner/danger warning inside the tui too
 - custom proxy endpoints (milestone 7): any url with one proxy per line, protocol picker for lines without one
 - nuitka single binary (milestone 9): bundle assets/preload.c and the mitmproxy dependency

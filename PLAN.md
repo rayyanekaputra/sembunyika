@@ -2,12 +2,18 @@
 
 final plan, written 2026-12-12. `AGENTS.md` has the design and the rules; this file has the order of work, the decisions so far and the tests for each milestone. nothing is built yet. each milestone starts only after the user says go.
 
-## where we stopped (2026-12-12)
+## where we stopped (2026-12-12, evening)
 
-- everything through milestone 8 is built and committed, 119 tests pass.
+- everything through milestone 8 is built and committed, 133 tests pass.
 - force mode was verified by the user as root with curl (exit ip = proxy ip, dns via doh).
-- next time: the three force-mode checks in `AGENTS.md` → backlog (go tool, snap firefox, host routes).
-- run tests: `uv run python -m unittest discover -s tests -t .`
+- since then (same day):
+  - `y` copy: warns when no clipboard tool copied (osc 52 only); health box has a `clipboard` check. `wl-clipboard` is an approved system dependency.
+  - proxies tab: detail panel beside the list (layout c): url, country, latency bar, exit ip, status + full error, used by. hidden below 130 columns (then the error is inline again).
+  - `SEMBUNYIKA_HIDE_IP=1` hides the real ip on screen (health box, leaking proxies' exit ip). notices show `~/` instead of the home path.
+  - `demo/`: three vhs tapes (overview, copy, launch curl), each under 15s, plus their gifs, used in the readme.
+  - readme rewritten: casual lowercase, danger warning (public proxies, burner use only), install split by uv / apt / manual tun2socks.
+- next time: the three force-mode checks in `AGENTS.md` → backlog (go tool, snap firefox, host routes). still unverified: the binary name inside `tun2socks-linux-amd64.zip` used in the readme.
+- run tests: `uv run python -m unittest discover -s tests -t .`. render demos: `vhs demo/1-overview.tape` (needs internet).
 
 ## progress (2026-12-12)
 
