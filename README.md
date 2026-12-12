@@ -4,7 +4,7 @@ makassar-bahasa dialect for "hide me". pick an app, pick a proxy, and everything
 
 no system-wide vpn stuff, no touching your network settings. only the apps you launch from here get proxied. each app can have its own proxy, and you see every connection live, burp-style.
 
-> **⚠ heads up:** these are public proxies. do not login to anything with this proxy. use it as one-time-use stuff. a burner. whoever runs the proxy can see (and mess with) anything that isn't encrypted.
+> **⚠ danger:** these are public proxies. do not login to anything with this proxy. use it as one-time-use stuff. a burner. whoever runs the proxy can see (and mess with) anything that isn't encrypted.
 
 ## what it does
 
