@@ -12,16 +12,19 @@ reply → then bytes are piped both ways untouched.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import itertools
 import struct
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 from . import upstream
 from .feed import Proxy
 
 CONNECT_TIMEOUT = 15.0
+# this many proxy failures in a row make the relay re-test the proxy
+SUSPECT_AFTER = 3
 
 # rfc 1928 reply codes
 OK, FAILURE, REFUSED, CMD_UNSUPPORTED, ATYP_UNSUPPORTED = 0, 1, 5, 7, 8
@@ -41,6 +44,7 @@ class Conn:
     up: int = 0  # bytes app → internet
     down: int = 0  # bytes internet → app
     status: str = "opening"  # opening, open, ok, failed: …, blocked: …
+    note: str = ""  # set for log notices (proxy dead, switched) instead of a connection
 
     @property
     def duration(self) -> float:
@@ -61,6 +65,11 @@ class Route:
     conns: list[Conn] = field(default_factory=list)
     server: asyncio.base_events.Server | None = None
     tasks: set = field(default_factory=set)
+    failover: bool = False  # False: kill switch (block). True: move to the next proxy
+    filter: object = None  # feed.Filter used to pick a failover proxy
+    dead: bool = False  # proxy found dead: new connections are blocked
+    fails: int = 0  # proxy failures in a row
+    checking: bool = False
 
     @property
     def active(self) -> int:
@@ -73,13 +82,74 @@ def socks5_reply(code: int) -> bytes:
 
 
 class Relay:
+    """`check(proxy)` re-tests a proxy (True = alive). `pick_next(route)` returns
+    the next proxy for failover, or None. `on_dead(route)` tells the ui."""
+
     def __init__(self, on_event: Callable[[Route, Conn], None] | None = None,
-                 connect_timeout: float = CONNECT_TIMEOUT, max_log: int = 5000) -> None:
+                 connect_timeout: float = CONNECT_TIMEOUT, max_log: int = 5000,
+                 check: Callable[[Proxy], Awaitable[bool]] | None = None,
+                 pick_next: Callable[[Route], Proxy | None] | None = None,
+                 on_dead: Callable[[Route], None] | None = None) -> None:
         self.routes: list[Route] = []
         self.on_event = on_event
         self.connect_timeout = connect_timeout
         self.max_log = max_log
+        self.check = check
+        self.pick_next = pick_next
+        self.on_dead = on_dead
         self._ids = itertools.count(1)
+        self._bg: set[asyncio.Task] = set()
+
+    # ── kill switch / failover ──
+    def note(self, route: Route, text: str) -> None:
+        c = Conn(next(self._ids), route.app, "", 0, route.proxy.url, status="note", note=text)
+        c.ended = c.started
+        self.log(route, c)
+        self.emit(route, c)
+
+    def proxy_failed(self, route: Route) -> None:
+        route.fails += 1
+        if route.fails >= SUSPECT_AFTER and not route.checking and not route.dead:
+            t = asyncio.get_running_loop().create_task(self.suspect(route))
+            self._bg.add(t)
+            t.add_done_callback(self._bg.discard)
+
+    async def suspect(self, route: Route) -> None:
+        """several failures in a row: is the proxy really dead?"""
+        route.checking = True
+        try:
+            alive = await self.check(route.proxy) if self.check else False
+        finally:
+            route.checking = False
+        if alive:
+            route.fails = 0
+            return
+        self.proxy_dead(route)
+
+    def proxy_dead(self, route: Route) -> None:
+        dead_url = route.proxy.url
+        if route.failover and self.fail_over(route):
+            return
+        route.dead = True
+        self.note(route, f"proxy dead: {dead_url}. traffic blocked")
+        if self.on_dead:
+            self.on_dead(route)
+
+    def fail_over(self, route: Route) -> bool:
+        """switch to the next working proxy. returns False if there is none."""
+        nxt = self.pick_next(route) if self.pick_next else None
+        if nxt is None:
+            self.note(route, "no other working proxy to fail over to")
+            return False
+        old = route.proxy.url
+        route.proxy, route.dead, route.fails = nxt, False, 0
+        self.note(route, f"switched {old} → {nxt.url}")
+        return True
+
+    def log(self, route: Route, conn: Conn) -> None:
+        route.conns.append(conn)
+        if len(route.conns) > self.max_log:
+            del route.conns[: len(route.conns) - self.max_log]
 
     async def add(self, app: str, proxy: Proxy, port: int = 0) -> Route:
         """start listening for one app. port 0 lets the os pick a free one."""
@@ -98,6 +168,12 @@ class Relay:
         self.routes.append(route)
         return route
 
+    async def add_route(self, route: Route, port: int = 0) -> Route:
+        """like add(), for a Route made by the caller (to set failover etc.)."""
+        added = await self.add(route.app, route.proxy, port)
+        added.failover, added.filter = route.failover, route.filter
+        return added
+
     async def remove(self, route: Route) -> None:
         if route.server:
             route.server.close()
@@ -111,6 +187,10 @@ class Relay:
     async def stop(self) -> None:
         for r in list(self.routes):
             await self.remove(r)
+        for t in list(self._bg):
+            t.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await t
 
     def emit(self, route: Route, conn: Conn) -> None:
         if self.on_event:
@@ -125,9 +205,13 @@ class Relay:
                 return
             host, port = target
             conn = Conn(next(self._ids), route.app, host, port, route.proxy.url)
-            route.conns.append(conn)
-            if len(route.conns) > self.max_log:
-                del route.conns[: len(route.conns) - self.max_log]
+            self.log(route, conn)
+            if route.dead:
+                # kill switch: never a direct connection, not even a try
+                conn.status = "blocked: proxy dead"
+                writer.write(socks5_reply(FAILURE))
+                await writer.drain()
+                return
             self.emit(route, conn)
             up = route.proxy.upstream()
             try:
@@ -135,6 +219,8 @@ class Relay:
             except upstream.ProxyError as e:
                 if not (up.protocol == "http" and port == 80 and "refused connect" in str(e)):
                     conn.status = f"failed: {describe(e)}"
+                    if proxy_level(e):
+                        self.proxy_failed(route)
                     writer.write(socks5_reply(FAILURE))
                     await writer.drain()
                     return
@@ -145,9 +231,11 @@ class Relay:
             except (OSError, asyncio.TimeoutError) as e:
                 # never fall back to a direct connection
                 conn.status = f"failed: {describe(e)}"
+                self.proxy_failed(route)
                 writer.write(socks5_reply(REFUSED if isinstance(e, ConnectionRefusedError) else FAILURE))
                 await writer.drain()
                 return
+            route.fails = 0
             writer.write(socks5_reply(OK))
             await writer.drain()
             conn.status = "open"
@@ -249,6 +337,14 @@ def absolute_request(head: bytes, host: str, port: int, auth: str | None = None)
     if auth:
         keep.append(f"Proxy-Authorization: Basic {auth}")
     return ("\r\n".join([f"{method} {target} {version}", *keep]) + "\r\n\r\n").encode("latin-1")
+
+
+def proxy_level(e: upstream.ProxyError) -> bool:
+    """did the proxy itself break, or only refuse this one target?
+    a socks "host unreachable" says the proxy works; closing on us doesn't."""
+    msg = str(e)
+    return not any(k in msg for k in ("unreachable", "refused connect", "not allowed", "ttl expired",
+                                      "connection refused", "rejected"))
 
 
 def describe(e: BaseException) -> str:

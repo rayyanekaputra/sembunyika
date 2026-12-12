@@ -138,5 +138,93 @@ class HttpProxyMapping(HttpProxy):
             writer.close()
 
 
+
+class KillSwitch(unittest.IsolatedAsyncioTestCase):
+    """a proxy that dies mid-session: block (default) or fail over."""
+
+    async def asyncSetUp(self):
+        self.ip = await IpServer("198.51.100.9").start()
+        self.good = await Socks5Proxy().start()
+        self.dead_port = await DeadPort.get()
+        self.dead_events = []
+
+    async def asyncTearDown(self):
+        if getattr(self, "relay", None):
+            await self.relay.stop()
+        await self.ip.stop()
+        await self.good.stop()
+
+    def make(self, nxt=None):
+        async def check(proxy):
+            return proxy.port != self.dead_port
+
+        self.relay = relay.Relay(connect_timeout=2, check=check, pick_next=lambda r: nxt,
+                                 on_dead=self.dead_events.append)
+
+    async def hit(self, route, n):
+        for _ in range(n):
+            try:
+                await upstream.http_get(f"http://127.0.0.1:{self.ip.port}/", 3,
+                                        via=Upstream("socks5", "127.0.0.1", route.port))
+            except (ConnectionError, OSError):
+                pass
+        await asyncio.sleep(0.1)  # let the background check finish
+
+    async def test_blocks_after_proxy_dies(self):
+        self.make()
+        route = await self.relay.add("firefox", Proxy("socks5", "127.0.0.1", self.dead_port))
+        await self.hit(route, relay.SUSPECT_AFTER)
+        self.assertTrue(route.dead)
+        self.assertEqual(self.dead_events, [route])
+        await self.hit(route, 1)
+        last = [c for c in route.conns if not c.note][-1]
+        self.assertEqual(last.status, "blocked: proxy dead")
+        self.assertTrue(any(c.note.startswith("proxy dead") for c in route.conns))
+        self.assertEqual(self.ip.seen, [])  # never reached directly
+
+    async def test_alive_after_check_keeps_going(self):
+        self.make()
+        route = await self.relay.add("app", Proxy("socks5", "127.0.0.1", self.good.port))
+        route.fails = relay.SUSPECT_AFTER  # pretend there were failures
+        self.relay.proxy_failed(route)
+        await asyncio.sleep(0.05)
+        self.assertFalse(route.dead)
+        self.assertEqual(route.fails, 0)
+
+    async def test_failover_switches(self):
+        nxt = Proxy("socks5", "127.0.0.1", self.good.port)
+        self.make(nxt)
+        route = await self.relay.add("app", Proxy("socks5", "127.0.0.1", self.dead_port))
+        route.failover = True
+        await self.hit(route, relay.SUSPECT_AFTER)
+        self.assertIs(route.proxy, nxt)
+        self.assertFalse(route.dead)
+        self.assertTrue(any(c.note.startswith("switched") for c in route.conns))
+        await self.hit(route, 1)
+        self.assertEqual([c for c in route.conns if not c.note][-1].status, "ok")
+        self.assertEqual(self.dead_events, [])
+
+    async def test_failover_with_nothing_left_blocks(self):
+        self.make(None)
+        route = await self.relay.add("app", Proxy("socks5", "127.0.0.1", self.dead_port))
+        route.failover = True
+        await self.hit(route, relay.SUSPECT_AFTER)
+        self.assertTrue(route.dead)
+        self.assertTrue(any("no other working proxy" in c.note for c in route.conns))
+
+    async def test_manual_fail_over(self):
+        nxt = Proxy("socks5", "127.0.0.1", self.good.port)
+        self.make(nxt)
+        route = await self.relay.add("app", Proxy("socks5", "127.0.0.1", self.dead_port))
+        route.dead = True
+        self.assertTrue(self.relay.fail_over(route))
+        await self.hit(route, 1)
+        self.assertEqual([c for c in route.conns if not c.note][-1].status, "ok")
+
+    def test_proxy_level(self):
+        self.assertFalse(relay.proxy_level(upstream.ProxyError("socks5: host unreachable")))
+        self.assertTrue(relay.proxy_level(upstream.ProxyError("proxy closed the connection")))
+
+
 if __name__ == "__main__":
     unittest.main()
