@@ -45,6 +45,7 @@ class Conn:
     down: int = 0  # bytes internet → app
     status: str = "opening"  # opening, open, ok, failed: …, blocked: …
     note: str = ""  # set for log notices (proxy dead, switched) instead of a connection
+    request: str = ""  # set for decrypted requests (https inspection)
 
     @property
     def duration(self) -> float:
@@ -70,6 +71,9 @@ class Route:
     dead: bool = False  # proxy found dead: new connections are blocked
     fails: int = 0  # proxy failures in a row
     checking: bool = False
+    inspect_port: int = 0  # mitmproxy's port for this app, 0 = no inspection
+    entry: asyncio.base_events.Server | None = None  # http CONNECT entry mitmproxy uses
+    entry_port: int = 0
 
     @property
     def active(self) -> int:
@@ -178,6 +182,8 @@ class Relay:
     async def remove(self, route: Route) -> None:
         if route.server:
             route.server.close()
+        if route.entry:
+            route.entry.close()
         for t in list(route.tasks):
             t.cancel()
         if route.tasks:
@@ -215,6 +221,9 @@ class Relay:
                 return
             self.emit(route, conn)
             up = route.proxy.upstream()
+            if route.inspect_port:
+                # hand it to mitmproxy as an http CONNECT; it comes back via route.entry
+                up = upstream.Upstream("http", "127.0.0.1", route.inspect_port)
             try:
                 r2, w2 = await upstream.open_via(up, host, port, self.connect_timeout)
             except upstream.ProxyError as e:
@@ -260,6 +269,85 @@ class Relay:
             if conn:
                 conn.ended = time.time()
                 self.emit(route, conn)
+
+    # ── https inspection: the http CONNECT entry mitmproxy sends traffic back into ──
+    async def add_entry(self, route: Route) -> int:
+        async def handle(reader, writer):
+            task = asyncio.current_task()
+            route.tasks.add(task)
+            try:
+                await self.serve_entry(route, reader, writer)
+            finally:
+                route.tasks.discard(task)
+
+        route.entry = await asyncio.start_server(handle, "127.0.0.1", 0)
+        route.entry_port = route.entry.sockets[0].getsockname()[1]
+        return route.entry_port
+
+    async def serve_entry(self, route: Route, reader, writer) -> None:
+        """CONNECT host:port → tunnel through the app's proxy. absolute-form
+        requests (plain http) → sent through the proxy as one request."""
+        w2 = None
+        try:
+            head = await reader.readuntil(b"\r\n\r\n")
+            method, target, _ = (head.split(b"\r\n", 1)[0].decode("latin-1").split(" ") + ["", ""])[:3]
+            if route.dead:
+                writer.write(b"HTTP/1.1 502 proxy dead\r\n\r\n")
+                return
+            if method == "CONNECT":
+                host, _, port = target.rpartition(":")
+                host = host.strip("[]")
+                try:
+                    r2, w2 = await upstream.open_via(route.proxy.upstream(), host, int(port), self.connect_timeout)
+                except (OSError, asyncio.TimeoutError, upstream.ProxyError) as e:
+                    if not isinstance(e, upstream.ProxyError) or proxy_level(e):
+                        self.proxy_failed(route)
+                    writer.write(b"HTTP/1.1 502 " + describe(e).encode()[:80] + b"\r\n\r\n")
+                    return
+                route.fails = 0
+                writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                await writer.drain()
+                await asyncio.gather(self.pipe_plain(reader, w2), self.pipe_plain(r2, writer))
+                return
+            u = upstream.urlsplit(target)
+            host, port = u.hostname or "", u.port or 80
+            try:
+                r2, w2 = await upstream.open_via(route.proxy.upstream(), host, port, self.connect_timeout)
+            except (OSError, asyncio.TimeoutError, upstream.ProxyError):
+                writer.write(b"HTTP/1.1 502 proxy failed\r\n\r\n")
+                return
+            path = (u.path or "/") + (f"?{u.query}" if u.query else "")
+            lines = head.decode("latin-1").split("\r\n")
+            first = f"{method} {path} {lines[0].rsplit(' ', 1)[-1]}"
+            rest = [l for l in lines[1:] if l and not l.lower().startswith(("connection:", "proxy-connection:"))]
+            w2.write(("\r\n".join([first, *rest, "Connection: close"]) + "\r\n\r\n").encode("latin-1"))
+            await asyncio.gather(self.pipe_plain(reader, w2), self.pipe_plain(r2, writer))
+        except (asyncio.IncompleteReadError, asyncio.LimitOverrunError, ConnectionError, ValueError):
+            pass
+        finally:
+            writer.close()
+            if w2 is not None:
+                w2.close()
+
+    async def pipe_plain(self, reader, writer) -> None:
+        try:
+            while data := await reader.read(65536):
+                writer.write(data)
+                await writer.drain()
+        except ConnectionError:
+            pass
+        finally:
+            try:
+                if writer.can_write_eof():
+                    writer.write_eof()
+            except (OSError, RuntimeError):
+                writer.close()
+
+    def add_request(self, route: Route, text: str, status: str) -> None:
+        c = Conn(next(self._ids), route.app, "", 0, route.proxy.url, status=status, request=text)
+        c.ended = c.started
+        self.log(route, c)
+        self.emit(route, c)
 
     async def plain_http(self, route: Route, up, reader, writer, conn: Conn):
         """send one http request as an absolute-url GET through an http proxy.
