@@ -210,6 +210,14 @@ async def open_via(up: Upstream, host: str, port: int, timeout: float):
         raise ProxyError("proxy closed the connection") from None
 
 
+async def close(writer: asyncio.StreamWriter) -> None:
+    writer.close()
+    try:
+        await writer.wait_closed()
+    except (OSError, ssl.SSLError):
+        pass
+
+
 # ── tiny http/1.1 client ──────────────────────────────────────────────────
 
 MAX_HEAD = 64 * 1024
@@ -344,6 +352,6 @@ async def http_get(url: str, timeout: float = 15, via: Upstream | None = None) -
             body = await read_body(reader, headers)
             return Response(status, headers, body)
         finally:
-            writer.close()
+            await close(writer)
 
     return await asyncio.wait_for(go(), timeout)
