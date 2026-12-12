@@ -256,3 +256,4 @@ scripts/build.sh
 - proxy chaining
 - saving app → proxy assignments between sessions
 - country lookup for proxies without one
+- proxyscrape paid api (api key). its docs couldn't be found; build it once the format is known
