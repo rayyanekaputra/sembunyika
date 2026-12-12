@@ -185,6 +185,8 @@ follow logski's:
 - force mode: use an existing `tun2socks` binary (recommended) or write our own?
 - https inspection: ok to depend on `mitmproxy`?
 - proxyscrape paid api: format still to be checked in their docs.
+- custom proxy endpoints (milestone 7): any url with one proxy per line, protocol picker for lines without one
+- nuitka single binary (milestone 9): bundle assets/preload.c and the mitmproxy dependency
 
 ## cli mode
 
@@ -257,3 +259,5 @@ scripts/build.sh
 - saving app → proxy assignments between sessions
 - country lookup for proxies without one
 - proxyscrape paid api (api key). its docs couldn't be found; build it once the format is known
+- custom proxy endpoints (milestone 7): any url with one proxy per line, protocol picker for lines without one
+- nuitka single binary (milestone 9): bundle assets/preload.c and the mitmproxy dependency

@@ -12,9 +12,9 @@ final plan, written 2026-12-12. `AGENTS.md` has the design and the rules; this f
 | 4. force mode | **built, not yet run as root**. netns + veth + tun + `tun2socks` v2.7.0; unit-tested with a fake runner. ubuntu blocks unprivileged namespaces, so the real test needs `sudo` |
 | 5. preload mode | **done**. own `LD_PRELOAD` library (built with gcc on first use). verified: curl, python. go programs bypass libc, so they're detected and refused |
 | 6. cli mode | **done**. `run` picks browser / preload / force automatically, `--inspect` for https |
-| 7. custom endpoints | not started. paid proxyscrape moved to the backlog |
+| 7. custom endpoints | moved to the backlog |
 | 8. https inspection | **done**. in-process mitmproxy between relay and proxy. verified: curl, python, chrome. firefox needs `libnss3-tools` (certutil) |
-| 9. nuitka build | not started |
+| 9. nuitka build | moved to the backlog |
 
 ## decisions so far
 
