@@ -91,6 +91,25 @@ class Tui(unittest.IsolatedAsyncioTestCase):
             self.assertIn("wl-clipboard", msg)
             self.assertEqual(kw["severity"], "warning")
 
+    async def test_detail_follows_cursor(self):
+        app, pilot = await self.run_app(size=(160, 32))
+        text = screen_text(app)
+        self.assertIn("http://103.65.237.92:5678", text)  # panel title
+        self.assertIn("country   id", text)
+        await pilot.press("down")
+        self.assertIn("socks5://128.199.202.122:1080", screen_text(app))
+        self.assertIn("country   sg", screen_text(app))
+
+    async def test_detail_used_by(self):
+        app, pilot = await self.run_app(size=(160, 32))
+        self.assertIn("nothing yet", screen_text(app))
+        route = await app.relay.add("firefox", app.proxies[1])  # the selected one
+        b = Browser("firefox", ["/bin/true"], "firefox")
+        app.main.alist.apps.append(Running("firefox", route, Launched(b, profile=__import__("pathlib").Path("/nonexistent"))))
+        app.main.apps_changed()
+        await pilot.pause()
+        self.assertIn("used by   firefox", screen_text(app))
+
     async def test_tabs(self):
         app, pilot = await self.run_app()
         await pilot.press("tab")

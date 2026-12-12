@@ -21,6 +21,7 @@ from .widgets.copy_menu import CopyMenu, copy_text
 from .widgets.health_box import HealthBox
 from .widgets.launch_screen import LaunchScreen
 from .widgets.log_screen import LogScreen
+from .widgets.proxy_detail import ProxyDetail
 from .widgets.proxy_list import ProxyList
 from .widgets.side import Side
 from .widgets.style import keys
@@ -67,13 +68,23 @@ class MainScreen(Screen):
                         with Vertical(id="proxies"):
                             # disabled while hidden, so it can never grab focus (and keys)
                             yield Input(placeholder="country (sg), ip or port", id="filter", disabled=True)
-                            yield ProxyList(id="list")
+                            with Horizontal(id="listrow"):
+                                yield ProxyList(id="list")
+                                yield ProxyDetail(id="detail")
                         yield AppsList(id="apps")
 
     def on_mount(self) -> None:
         self.draw_title()
         self.draw_tabs()
         self.refresh_footer()
+        # the list bumps `version` on every move, filter and test result
+        self.watch(self.plist, "version", lambda _: self.draw_detail())
+
+    def draw_detail(self) -> None:
+        p = self.plist.selected()
+        used_by = [a.name for a in self.alist.apps
+                   if not a.exited and p is not None and a.route.proxy.key == p.key]
+        self.query_one(ProxyDetail).show(p, used_by)
 
     @property
     def plist(self) -> ProxyList:
@@ -115,6 +126,7 @@ class MainScreen(Screen):
 
     def apps_changed(self) -> None:
         self.alist.changed()
+        self.draw_detail()
         self.draw_title()
         self.refresh_footer()
 
@@ -230,6 +242,8 @@ class Sembunyika(App):
         padding: 0 1 0 2;
     }
     #right { padding: 1 0 0 2; }
+    #listrow { height: 1fr; }
+    #list { width: 1fr; }
     #tabs { height: 1; margin: 1 0; }
     #filter, #logfilter { display: none; margin: 0 0 1 0; border: tall $foreground 30%; }
     """
