@@ -6,7 +6,12 @@ from unittest import mock
 from sembunyika import app as app_mod
 from sembunyika.app import Sembunyika
 from sembunyika.feed import ALIVE, DEAD, Proxy
+from sembunyika.launch import Browser, Launched
+from sembunyika.relay import Conn, Route
+from sembunyika.widgets.apps_list import Running
 from sembunyika.widgets.copy_menu import CopyMenu
+from sembunyika.widgets.launch_screen import LaunchScreen
+from sembunyika.widgets.log_screen import LogScreen
 
 
 def sample():
@@ -99,6 +104,60 @@ class Tui(unittest.IsolatedAsyncioTestCase):
         app.proxies[2].error = "timed out"
         await pilot.press("end")
         self.assertIn("timed out", screen_text(app))
+
+    async def test_enter_opens_launch_dialog(self):
+        app, pilot = await self.run_app()
+        app.browsers = ["firefox", "chrome"]
+        with mock.patch.object(Sembunyika, "launch_browser") as launched:
+            await pilot.press("enter")
+            self.assertIsInstance(app.screen, LaunchScreen)
+            text = screen_text(app)
+            self.assertIn("http 103.65.237.92:5678", text)
+            self.assertIn("auto: browser", text)
+            await pilot.press("down", "enter")
+            launched.assert_called_once_with("chrome", app.proxies[1])
+
+    async def test_dead_proxy_not_launched(self):
+        app, pilot = await self.run_app()
+        await pilot.press("end", "enter")
+        self.assertNotIsInstance(app.screen, LaunchScreen)
+
+    async def test_add_uses_best_proxy(self):
+        app, pilot = await self.run_app()
+        app.browsers = ["firefox"]
+        await pilot.press("tab", "a")
+        self.assertIsInstance(app.screen, LaunchScreen)
+        self.assertIs(app.screen.proxy, app.proxies[1])  # fastest alive
+
+    async def test_apps_tab_and_live_log(self):
+        app, pilot = await self.run_app()
+        route = Route("firefox", app.proxies[0], port=40000)
+        c = Conn(1, "firefox", "youtube.com", 443, app.proxies[0].url, up=12000, down=340000, status="ok")
+        c.ended = c.started + 2.1
+        bad = Conn(2, "firefox", "telemetry.mozilla.org", 443, app.proxies[0].url, status="failed: proxy timed out")
+        route.conns += [c, bad]
+        b = Browser("firefox", ["/bin/true"], "firefox")
+        app.main.alist.apps.append(Running("firefox", route, Launched(b, profile=__import__("pathlib").Path("/nonexistent"))))
+        app.main.apps_changed()
+        await pilot.press("tab")
+        text = screen_text(app)
+        self.assertIn("firefox", text)
+        self.assertIn("2 conns", text)
+        self.assertIn("relay · 1 app", text)
+        await pilot.press("enter")
+        self.assertIsInstance(app.screen, LogScreen)
+        await pilot.pause(0.6)
+        text = screen_text(app)
+        self.assertIn("youtube.com:443", text)
+        self.assertIn("332 KB", text)
+        self.assertIn("failed: proxy timed out", text)
+        await pilot.press("space")
+        self.assertIn("paused", screen_text(app))
+        await pilot.press("slash", "y", "o", "u", "enter")
+        await pilot.pause(0.1)
+        self.assertNotIn("telemetry", screen_text(app))
+        await pilot.press("escape")
+        self.assertIsInstance(app.screen, type(app.main))
 
 
 if __name__ == "__main__":

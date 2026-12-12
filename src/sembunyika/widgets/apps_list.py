@@ -1,0 +1,69 @@
+"""the apps tab: apps launched through sembunyika."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from rich.text import Text
+from textual.reactive import reactive
+from textual.widget import Widget
+
+from ..launch import Launched
+from ..relay import Route
+from .style import GREEN
+
+
+@dataclass(eq=False)
+class Running:
+    name: str
+    route: Route
+    launched: Launched
+    mode: str = "browser"
+    exited: bool = False
+
+
+class AppsList(Widget):
+    DEFAULT_CSS = "AppsList { height: 1fr; }"
+
+    version: reactive[int] = reactive(0)
+
+    def __init__(self, **kw) -> None:
+        super().__init__(**kw)
+        self.apps: list[Running] = []
+        self.cursor = 0
+
+    def changed(self) -> None:
+        self.cursor = max(0, min(self.cursor, len(self.apps) - 1))
+        self.version += 1
+
+    def selected(self) -> Running | None:
+        return self.apps[self.cursor] if self.apps else None
+
+    def move(self, step: int) -> None:
+        if self.apps:
+            self.cursor = max(0, min(self.cursor + step, len(self.apps) - 1))
+            self.version += 1
+
+    def row(self, a: Running, here: bool) -> Text:
+        p = a.route.proxy
+        t = Text("▸ " if here else "  ", style="bold" if here else "")
+        t.append(f"{a.name:<10}", style="bold" if here else "")
+        t.append(f"→ {p.protocol} {p.address:<22}  ", style="" if here else "dim")
+        t.append(f"{a.mode:<9}", style="dim")
+        n = len(a.route.conns)
+        if a.exited:
+            t.append(f"○ closed · {n} conns", style="dim")
+        else:
+            t.append("● ", style=GREEN)
+            t.append(f"{n} conns · {a.route.active} open · :{a.route.port}")
+        return t
+
+    def render(self) -> Text:
+        _ = self.version
+        if not self.apps:
+            return Text(
+                "nothing launched yet.\npress a to launch a browser through a proxy,\n"
+                "or enter on a proxy in the proxies tab.",
+                style="italic dim",
+            )
+        return Text("\n").join(self.row(a, i == self.cursor) for i, a in enumerate(self.apps))

@@ -12,10 +12,14 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import Screen
 from textual.widgets import ContentSwitcher, Input, Static
 
-from . import feed, health, tester
+from . import feed, health, launch, tester
 from .health import Check
+from .relay import Relay
+from .widgets.apps_list import AppsList, Running
 from .widgets.copy_menu import CopyMenu, copy_text
 from .widgets.health_box import HealthBox
+from .widgets.launch_screen import LaunchScreen
+from .widgets.log_screen import LogScreen
 from .widgets.proxy_list import ProxyList
 from .widgets.side import Side
 from .widgets.style import keys
@@ -35,6 +39,10 @@ class MainScreen(Screen):
         Binding("pagedown", "page(1)", show=False),
         Binding("home", "move(-100000)", show=False),
         Binding("end", "move(100000)", show=False),
+        Binding("enter", "enter", show=False),
+        Binding("a", "add", show=False),
+        Binding("x", "stop_app", show=False),
+        Binding("l", "all_logs", show=False),
         Binding("y", "copy", show=False),
         Binding("t", "test", show=False),
         Binding("slash", "filter", show=False),
@@ -59,13 +67,10 @@ class MainScreen(Screen):
                             # disabled while hidden, so it can never grab focus (and keys)
                             yield Input(placeholder="country (sg), ip or port", id="filter", disabled=True)
                             yield ProxyList(id="list")
-                        yield Static(
-                            "nothing launched yet.\nlaunching apps through a proxy is coming next.",
-                            id="apps",
-                        )
+                        yield AppsList(id="apps")
 
     def on_mount(self) -> None:
-        self.query_one("#frame").border_title = "[b]sembunyika[/b]"
+        self.draw_title()
         self.draw_tabs()
         self.refresh_footer()
 
@@ -73,8 +78,20 @@ class MainScreen(Screen):
     def plist(self) -> ProxyList:
         return self.query_one(ProxyList)
 
+    @property
+    def alist(self) -> AppsList:
+        return self.query_one(AppsList)
+
     def on_resize(self) -> None:
         self.query_one("#side").display = self.size.width >= MIN_W_WITH_SIDE
+
+    def draw_title(self) -> None:
+        running = [a for a in self.alist.apps if not a.exited]
+        title = "[b]sembunyika[/b]"
+        if running:
+            n = len(running)
+            title += f" ── [#87d787]●[/] relay · {n} app{'s' if n > 1 else ''}"
+        self.query_one("#frame").border_title = title
 
     def draw_tabs(self) -> None:
         parts = []
@@ -86,11 +103,19 @@ class MainScreen(Screen):
         if self.query_one("#filter").display:
             pairs = [("enter", "done"), ("esc", "close")]
         elif self.tab == "proxies":
-            pairs = [("↑↓", "move"), ("y", "copy"), ("t", "test"), ("/", "filter"),
+            pairs = [("↑↓", "move"), ("enter", "use"), ("y", "copy"), ("t", "test"), ("/", "filter"),
                      ("p", "protocol"), ("r", "refresh"), ("tab", "apps"), ("q", "quit")]
         else:
-            pairs = [("tab", "proxies"), ("q", "quit")]
+            pairs = [("a", "add app")]
+            if self.alist.apps:
+                pairs = [("↑↓", "move"), ("enter", "live log"), ("l", "all logs"), ("x", "stop"), *pairs]
+            pairs += [("tab", "proxies"), ("q", "quit")]
         self.query_one("#frame").border_subtitle = keys(*pairs)
+
+    def apps_changed(self) -> None:
+        self.alist.changed()
+        self.draw_title()
+        self.refresh_footer()
 
     # ── actions ──
     def on_proxies(self) -> bool:
@@ -99,6 +124,8 @@ class MainScreen(Screen):
     def action_move(self, step: int) -> None:
         if self.on_proxies():
             self.plist.move(step)
+        else:
+            self.alist.move(step)
 
     def action_page(self, direction: int) -> None:
         if self.on_proxies():
@@ -111,6 +138,28 @@ class MainScreen(Screen):
         self.query_one(ContentSwitcher).current = self.tab
         self.draw_tabs()
         self.refresh_footer()
+
+    def action_enter(self) -> None:
+        if self.on_proxies():
+            p = self.plist.selected()
+            if p is not None:
+                self.app.ask_launch(p)
+        else:
+            a = self.alist.selected()
+            if a is not None:
+                self.app.push_screen(LogScreen([a], a.name))
+
+    def action_add(self) -> None:
+        self.app.ask_launch(None)
+
+    def action_all_logs(self) -> None:
+        if not self.on_proxies() and self.alist.apps:
+            self.app.push_screen(LogScreen(self.alist.apps, "all apps"))
+
+    def action_stop_app(self) -> None:
+        a = self.alist.selected() if not self.on_proxies() else None
+        if a is not None and not a.exited:
+            self.app.stop_app(a)
 
     def action_protocol(self) -> None:
         if self.on_proxies():
@@ -160,7 +209,8 @@ class MainScreen(Screen):
             self.app.test_one(p)
 
     def action_refresh(self) -> None:
-        self.app.refresh_feed()
+        if self.on_proxies():
+            self.app.refresh_feed()
 
 
 class Sembunyika(App):
@@ -176,8 +226,7 @@ class Sembunyika(App):
     }
     #right { padding: 1 0 0 2; }
     #tabs { height: 1; margin: 1 0; }
-    #filter { display: none; margin: 0 0 1 0; border: tall $foreground 30%; }
-    #apps { color: $foreground 50%; text-style: italic; }
+    #filter, #logfilter { display: none; margin: 0 0 1 0; border: tall $foreground 30%; }
     """
     BINDINGS = [Binding("ctrl+c", "quit", show=False)]
 
@@ -187,6 +236,8 @@ class Sembunyika(App):
         self.proxies: list[feed.Proxy] = []
         self.real_ip: str | None = None
         self.dirty = False
+        self.relay = Relay(on_event=self.mark_dirty)
+        self.browsers: list[str] = []
 
     @property
     def main(self) -> MainScreen:
@@ -198,6 +249,7 @@ class Sembunyika(App):
         box = self.main.query_one(HealthBox)
         for c in health.local_checks():
             box.set(c)
+        self.browsers = [n for n in health.find_browsers() if launch.find_browser(n)]
         box.set(Check("proxyscrape", None, "checking…"))
         box.set(Check("relay", None, "not running"))
         box.set(Check("real ip", None, "checking…"))
@@ -211,10 +263,12 @@ class Sembunyika(App):
         if self.dirty:
             self.dirty = False
             self.main.plist.changed()
+            self.main.alist.changed()
 
-    def mark_dirty(self, _p=None) -> None:
+    def mark_dirty(self, *_args) -> None:
         self.dirty = True
 
+    # ── feed ──
     # `exclusive=True` cancels a refresh still running when a new one starts
     @work(exclusive=True, group="feed")
     async def refresh_feed(self) -> None:
@@ -249,7 +303,80 @@ class Sembunyika(App):
         self.main.plist.changed()
         self.notify(f"{p.url}: {p.state}" + (f" ({p.error})" if p.error else ""), timeout=3)
 
+    # ── apps ──
+    def ask_launch(self, proxy: feed.Proxy | None) -> None:
+        if proxy is not None and (proxy.state == feed.DEAD or proxy.leaks):
+            why = "is dead" if proxy.state == feed.DEAD else "leaks your real ip"
+            self.notify(f"{proxy.url} {why}. pick another one", severity="warning", timeout=4)
+            return
+        proxy = proxy or feed.best(self.proxies)
+
+        def chosen(name: str | None) -> None:
+            if name and proxy:
+                self.launch_browser(name, proxy)
+
+        self.push_screen(LaunchScreen(self.browsers, proxy), chosen)
+
+    @work(group="launch")
+    async def launch_browser(self, name: str, proxy: feed.Proxy) -> None:
+        b = launch.find_browser(name)
+        if b is None:
+            self.notify(f"{name} not found", severity="error")
+            return
+        route = await self.relay.add(name, proxy)
+        launched = launch.prepare(b, route.port)
+        try:
+            await launch.start(launched)
+        except OSError as e:
+            await self.relay.remove(route)
+            launched.cleanup()
+            self.notify(f"could not start {name}: {e}", severity="error")
+            return
+        app = Running(name, route, launched)
+        self.main.alist.apps.append(app)
+        self.main.alist.cursor = len(self.main.alist.apps) - 1
+        self.update_relay_check()
+        self.main.apps_changed()
+        if self.main.tab != "apps":
+            self.main.action_switch_tab()
+        self.notify(f"{name} → {proxy.url}", timeout=3)
+        self.watch_app(app)
+
+    @work(group="watch")
+    async def watch_app(self, app: Running) -> None:
+        """when the browser closes: stop its relay port, delete its profile."""
+        if app.launched.process is not None:
+            await app.launched.process.wait()
+        await self.finish_app(app)
+
+    async def finish_app(self, app: Running) -> None:
+        if app.exited:
+            return
+        app.exited = True
+        await self.relay.remove(app.route)
+        app.launched.cleanup()
+        self.update_relay_check()
+        self.main.apps_changed()
+
+    def stop_app(self, app: Running) -> None:
+        p = app.launched.process
+        if p is not None and p.returncode is None:
+            p.terminate()  # watch_app finishes the cleanup
+
+    def update_relay_check(self) -> None:
+        n = sum(not a.exited for a in self.main.alist.apps)
+        box = self.main.query_one(HealthBox)
+        if n:
+            box.set(Check("relay", True, f"127.0.0.1 · {n} app{'s' if n > 1 else ''}"))
+        else:
+            box.set(Check("relay", None, "not running"))
+
     async def action_quit(self) -> None:
+        for a in self.main.alist.apps:
+            if not a.exited:
+                self.stop_app(a)
+                a.launched.cleanup()
+        await self.relay.stop()
         self.workers.cancel_all()
         await asyncio.sleep(0)
         self.exit()
