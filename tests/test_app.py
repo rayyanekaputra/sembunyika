@@ -40,7 +40,7 @@ class Tui(unittest.IsolatedAsyncioTestCase):
     async def test_layout(self):
         app, _ = await self.run_app()
         text = screen_text(app)
-        for part in ("sembunyika", "/\\_____/\\", "health", "real ip", "[ proxies ]",
+        for part in ("sembunyika", "/\\_____/\\", "health", "real ip", "tun2socks", "[ proxies ]",
                      "created by", "proxyscrape.com", "y copy", "q quit"):
             self.assertIn(part, text)
         # ranked: fastest alive first
@@ -213,6 +213,26 @@ class Tui(unittest.IsolatedAsyncioTestCase):
             self.assertIn("can't run", screen_text(app))
             await pilot.press("enter")
             launched.assert_not_called()
+
+    async def test_force_popup_without_root(self):
+        app, pilot = await self.run_app()
+        app.browsers = []
+        from sembunyika.elf import Program
+        from sembunyika.widgets.popups import ForcePopup
+        with mock.patch("sembunyika.elf.inspect", return_value=Program("/x/httpx", "go")), \
+                mock.patch("os.geteuid", return_value=1000):
+            await pilot.press("enter")
+            for ch in "httpx":
+                await pilot.press(ch)
+            await pilot.pause(0.1)
+            self.assertIn("can't run", screen_text(app))
+            await pilot.press("enter")
+            self.assertIsInstance(app.screen, ForcePopup)
+            text = screen_text(app)
+            self.assertIn("! force mode needs root", text)
+            self.assertIn("sudo sembunyika", text)
+            await pilot.press("escape")
+            self.assertNotIsInstance(app.screen, ForcePopup)
 
 
 if __name__ == "__main__":

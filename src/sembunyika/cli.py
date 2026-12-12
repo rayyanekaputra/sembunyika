@@ -15,7 +15,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import feed, health, launch, relay, tester
+from . import feed, force, health, launch, netns, relay, tester
 
 MODES = launch.MODES
 browser_for = launch.browser_for
@@ -169,11 +169,11 @@ async def cmd_run(a) -> int:
     if choice.mode is None:
         err(f"! {choice.reason}")
         return 2
-    if choice.mode == "force":
-        err("! force mode isn't built yet")
+    if choice.mode == "force" and netns.find_tun2socks() is None:
+        err(f"! {netns.TUN2SOCKS_HELP}")
         return 2
     browser = None
-    if choice.mode == "browser":
+    if choice.mode in ("browser", "force") and browser_for(command[0]):
         browser = launch.find_browser(browser_for(command[0]))
         if browser is None:
             err(f"! {command[0]} not found")
@@ -214,8 +214,21 @@ async def cmd_run(a) -> int:
     route.failover = a.failover
     launched = None
     code = 0
+    forced = None
     try:
-        if browser:
+        if choice.mode == "force":
+            urls = [x for x in command[1:] if "://" in x]
+            extra = [x for x in command[1:] if "://" not in x]
+            await r.remove(route)  # force mode makes its own route on the namespace's address
+            forced = await force.start(r, name, proxy, browser=browser,
+                                       argv=None if browser else command,
+                                       url=urls[0] if urls else launch.START_URL,
+                                       extra_args=extra, stdio_inherit=True)
+            route = forced.route
+            route.failover = a.failover
+            process = forced.launched.process
+            err(f"{name} started in its own network ({forced.net.name}). close it or press ctrl+c to stop.")
+        elif browser:
             # a url argument replaces the start page; other arguments go to the browser
             urls = [x for x in command[1:] if "://" in x]
             extra = [x for x in command[1:] if "://" not in x]
@@ -229,11 +242,16 @@ async def cmd_run(a) -> int:
         loop = asyncio.get_running_loop()
         loop.add_signal_handler(signal.SIGINT, process.terminate)
         code = await process.wait()
+    except netns.ForceError as e:
+        err(f"! {e}")
+        code = 2
     finally:
+        if forced:
+            await forced.stop(r)
         await r.stop()
         if launched:
             launched.cleanup()
-    if choice.mode == "preload":
+    if choice.mode in ("preload", "force") and not browser:
         ok = sum(c.status == "ok" for c in conns)
         err(f"sembunyika: {len(conns)} connections through {route.proxy.url}, {ok} ok, "
             f"{len(conns) - ok} failed or blocked")

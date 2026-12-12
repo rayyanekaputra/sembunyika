@@ -13,7 +13,7 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import Screen
 from textual.widgets import ContentSwitcher, Input, Static
 
-from . import feed, health, launch, tester
+from . import feed, force, health, launch, netns, tester
 from .health import Check
 from .relay import Relay
 from .widgets.apps_list import AppsList, Running
@@ -252,6 +252,8 @@ class Sembunyika(App):
         for c in health.local_checks():
             box.set(c)
         self.browsers = [n for n in health.find_browsers() if launch.find_browser(n)]
+        t2s = netns.find_tun2socks()
+        box.set(Check("tun2socks", bool(t2s), t2s or "not found (force mode)"))
         box.set(Check("proxyscrape", None, "checking…"))
         box.set(Check("relay", None, "not running"))
         box.set(Check("real ip", None, "checking…"))
@@ -330,6 +332,9 @@ class Sembunyika(App):
         if b is None:
             self.notify(f"{name} not found", severity="error")
             return
+        if launch.pick_mode(name).mode == "force":
+            await self.launch_forced(name, proxy, failover, browser=b)
+            return
         route = await self.add_route(name, proxy, failover)
         launched = launch.prepare(b, route.port)
         try:
@@ -370,9 +375,13 @@ class Sembunyika(App):
             self.notify(f"can't read that command: {e}", severity="error")
             return
         choice = launch.pick_mode(argv[0])
+        if choice.mode == "force":
+            name = Path(argv[0]).name
+            log = Path(netns.real_user().home) / ".cache" / "sembunyika" / "logs" / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}.log"
+            await self.launch_forced(name, proxy, failover, argv=argv, log=log)
+            return
         if choice.mode != "preload":
-            self.notify(choice.reason if choice.mode is None else f"{choice.mode} mode isn't built yet",
-                        severity="error", timeout=6)
+            self.notify(choice.reason, severity="error", timeout=6)
             return
         try:
             lib = await asyncio.to_thread(launch.preload_library)
@@ -392,6 +401,20 @@ class Sembunyika(App):
         self.started(Running(name, route, launched, mode="preload"), proxy)
         self.notify(f"{name} → {proxy.url} · output in {log}", timeout=6)
 
+    async def launch_forced(self, name, proxy, failover, browser=None, argv=None, log=None) -> None:
+        try:
+            forced = await force.start(self.relay, name, proxy, browser=browser, argv=argv, log_path=log)
+        except (netns.ForceError, OSError) as e:
+            self.notify(str(e), severity="error", timeout=10)
+            return
+        forced.route.failover = failover
+        f = self.main.plist.filter
+        forced.route.filter = feed.Filter(f.protocol, f.text)
+        app = Running(name, forced.route, forced.launched, mode="force")
+        app.forced = forced
+        self.started(app, proxy)
+        self.notify(f"{name} → {proxy.url} in its own network ({forced.net.name})", timeout=5)
+
     @work(group="watch")
     async def watch_app(self, app: Running) -> None:
         """when the browser closes: stop its relay port, delete its profile."""
@@ -403,6 +426,8 @@ class Sembunyika(App):
         if app.exited:
             return
         app.exited = True
+        if getattr(app, "forced", None):
+            await app.forced.net.teardown()
         await self.relay.remove(app.route)
         app.launched.cleanup()
         self.update_relay_check()
@@ -443,6 +468,8 @@ class Sembunyika(App):
             if not a.exited:
                 self.stop_app(a)
                 a.launched.cleanup()
+                if getattr(a, "forced", None):
+                    await a.forced.net.teardown()
         await self.relay.stop()
         self.workers.cancel_all()
         await asyncio.sleep(0)

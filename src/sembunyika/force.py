@@ -32,6 +32,7 @@ class Forced:
 
 async def start(relay: Relay, name: str, proxy: Proxy, *, browser: launch.Browser | None = None,
                 argv: list[str] | None = None, url: str = launch.START_URL,
+                extra_args: list[str] | None = None,
                 stdio_inherit: bool = False, log_path: Path | None = None,
                 runner: netns.Runner = netns.run) -> Forced:
     binary = netns.find_tun2socks()
@@ -49,6 +50,7 @@ async def start(relay: Relay, name: str, proxy: Proxy, *, browser: launch.Browse
             # the namespace makes sure nothing else can leave
             launched = launch.prepare(browser, route.port, url, home=user.home,
                                       host=net.host_ip, owner=(user.uid, user.gid))
+            launched.argv[len(browser.exe):len(browser.exe)] = extra_args or []
             cmd = launched.argv
         else:
             launched = launch.Launched(None, None, argv=list(argv or []), log=log_path)

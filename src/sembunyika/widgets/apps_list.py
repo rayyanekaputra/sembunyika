@@ -20,6 +20,7 @@ class Running:
     launched: Launched
     mode: str = "browser"
     exited: bool = False
+    forced: object = None  # force.Forced, in force mode
 
 
 class AppsList(Widget):

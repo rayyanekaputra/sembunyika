@@ -10,7 +10,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Input, Static
 
 from ..feed import Proxy
-from ..launch import pick_mode
+from ..launch import NEEDS_ROOT, pick_mode
 from .style import AMBER, RED, keys
 
 OTHER = "other command…"
@@ -87,8 +87,10 @@ class LaunchScreen(ModalScreen[tuple[str, str, bool] | None]):
     def mode_line(self) -> Text:
         t = Text()
         if not self.on_other:
-            t.append("auto: browser", style="bold")
-            t.append("  temporary profile, no root", style="dim")
+            choice = pick_mode(self.apps[self.cursor])
+            t.append(f"auto: {choice.mode}", style="bold")
+            t.append("  temporary profile, no root" if choice.mode == "browser"
+                     else "  own network + temporary profile", style="dim")
             return t
         cmd = self.query_one("#cmd", Input).value.strip()
         if not cmd:
@@ -99,9 +101,6 @@ class LaunchScreen(ModalScreen[tuple[str, str, bool] | None]):
         if choice.mode is None:
             t.append("can't run: ", style=f"bold {RED}")
             t.append(choice.reason, style=RED)
-        elif choice.mode == "force":
-            t.append("auto: force", style=f"bold {AMBER}")
-            t.append("  not built yet", style="dim")
         else:
             t.append(f"auto: {choice.mode}", style="bold")
             t.append(f"  {choice.reason}", style="dim")
@@ -164,8 +163,12 @@ class LaunchScreen(ModalScreen[tuple[str, str, bool] | None]):
         if self.on_other:
             cmd = self.query_one("#cmd", Input).value.strip()
             choice = pick_mode(cmd.split()[0]) if cmd else None
-            if choice and choice.mode == "preload":
+            if choice and choice.mode in ("preload", "force"):
                 self.dismiss(("command", cmd, self.failover))
+            elif choice and NEEDS_ROOT in choice.reason:
+                from .popups import ForcePopup
+
+                self.app.push_screen(ForcePopup())
             return
         self.dismiss(("browser", self.apps[self.cursor], self.failover))
 
