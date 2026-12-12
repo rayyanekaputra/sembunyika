@@ -6,6 +6,8 @@ no system-wide vpn stuff, no touching your network settings. only the apps you l
 
 **⚠ danger:** these are public proxies. do not login to anything with this proxy. use it as one-time-use stuff. **a burner**. whoever runs the proxy can see (and mess with) anything that isn't encrypted.
 
+![overview](demo/1-overview.gif)
+
 ## what it does
 
 - grabs free proxies from proxyscrape.com, tests them in the background, ranks them by speed
@@ -101,6 +103,10 @@ just run `uv run sembunyika`. two tabs, `tab` to switch.
 | `l` | live log for all apps |
 | `x` | stop the app |
 
+copy a proxy with `y` and paste it anywhere:
+
+![copy a proxy](demo/2-copy.gif)
+
 in the launch dialog, `ctrl+f` toggles failover and `ctrl+t` toggles https inspection. in the live log, `space` pauses, `/` filters and `f` fails over to the next proxy when yours died.
 
 ## cli
@@ -145,7 +151,11 @@ uv run sembunyika run -- curl -s https://api.ipify.org
 
 you should see the proxy's ip, not yours (your real ip is in the health bar). for browsers, open `ipleak.net` and check the ip and dns.
 
-in the tui: `t` on a proxy tests it, and the live log filling up while you browse means traffic is going through.
+or in the tui: launch it with `enter` → other command, and watch the live log:
+
+![run curl through a proxy](demo/3-launch.gif)
+
+`t` on a proxy tests it, and the live log filling up while you browse means traffic is going through.
 
 ## heads up
 
