@@ -15,10 +15,11 @@ interfaces, routes and firewall. an app inside sees only what we put there:
   setup follows its linux example: `ip tuntap add mode tun dev …`, an address
   in 198.18.0.0/15, then `tun2socks --device … --proxy socks5://host:port`.
 - dns: `ip netns exec` makes /etc/netns/<name>/resolv.conf the namespace's
-  /etc/resolv.conf. ours says `options use-vc`, so glibc asks dns over tcp,
-  which goes through the proxy like any connection. the relay doesn't do
-  udp, so plain udp dns simply fails: no leak, but resolvers that ignore
-  use-vc won't resolve (my understanding of glibc; not from tun2socks docs).
+  /etc/resolv.conf. ours says `options use-vc`, so glibc asks dns over tcp.
+  the relay answers those itself with dns-over-https through the app's
+  proxy (many http proxies refuse port 53; seen for real). the relay
+  doesn't do udp, so plain udp dns simply fails: no leak, but resolvers
+  that ignore use-vc won't resolve.
 - if the relay or tun2socks stops, the app has no route out at all.
 
 needs root. the app itself runs as the real user (SUDO_UID/SUDO_GID).

@@ -23,6 +23,11 @@ from . import upstream
 from .feed import Proxy
 
 CONNECT_TIMEOUT = 15.0
+# force mode's namespace asks dns over tcp at this address (see netns.py).
+# the relay answers those queries itself with dns-over-https (rfc 8484)
+# through the app's proxy: port 443 works through nearly every proxy, while
+# many http proxies refuse CONNECT to port 53.
+DOH_URL = "https://1.1.1.1/dns-query"
 # this many proxy failures in a row make the relay re-test the proxy
 SUSPECT_AFTER = 3
 
@@ -74,6 +79,7 @@ class Route:
     inspect_port: int = 0  # mitmproxy's port for this app, 0 = no inspection
     entry: asyncio.base_events.Server | None = None  # http CONNECT entry mitmproxy uses
     entry_port: int = 0
+    dns_host: str = ""  # force mode: tcp dns to this ip:53 is answered via doh
 
     @property
     def active(self) -> int:
@@ -101,6 +107,7 @@ class Relay:
         self.check = check
         self.pick_next = pick_next
         self.on_dead = on_dead
+        self.doh_url = DOH_URL
         self._ids = itertools.count(1)
         self._bg: set[asyncio.Task] = set()
 
@@ -220,6 +227,13 @@ class Relay:
                 await writer.drain()
                 return
             self.emit(route, conn)
+            if route.dns_host and (host, port) == (route.dns_host, 53):
+                writer.write(socks5_reply(OK))
+                await writer.drain()
+                conn.status = "open"
+                await self.serve_dns(route, reader, writer, conn)
+                conn.status = "ok" if conn.down else "failed: no dns answer"
+                return
             up = route.proxy.upstream()
             if route.inspect_port:
                 # hand it to mitmproxy as an http CONNECT; it comes back via route.entry
@@ -269,6 +283,32 @@ class Relay:
             if conn:
                 conn.ended = time.time()
                 self.emit(route, conn)
+
+    async def serve_dns(self, route: Route, reader, writer, conn: Conn) -> None:
+        """dns over tcp (rfc 1035 §4.2.2: 2-byte length, then the message),
+        each query answered by doh through the app's proxy."""
+        while True:
+            try:
+                (n,) = struct.unpack(">H", await reader.readexactly(2))
+                query = await reader.readexactly(n)
+            except asyncio.IncompleteReadError:
+                return
+            conn.up += n + 2
+            try:
+                r = await upstream.http_request(
+                    "POST", self.doh_url, self.connect_timeout, via=route.proxy.upstream(), body=query,
+                    headers={"Content-Type": "application/dns-message", "Accept": "application/dns-message"})
+            except (OSError, asyncio.TimeoutError, upstream.ProxyError) as e:
+                conn.status = f"failed: dns via proxy: {describe(e)}"
+                self.proxy_failed(route)
+                return
+            if r.status != 200 or not r.body:
+                conn.status = f"failed: dns answered {r.status}"
+                return
+            route.fails = 0
+            writer.write(struct.pack(">H", len(r.body)) + r.body)
+            await writer.drain()
+            conn.down += len(r.body) + 2
 
     # ── https inspection: the http CONNECT entry mitmproxy sends traffic back into ──
     async def add_entry(self, route: Route) -> int:

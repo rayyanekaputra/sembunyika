@@ -226,5 +226,30 @@ class KillSwitch(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(relay.proxy_level(upstream.ProxyError("proxy closed the connection")))
 
 
+class DnsOverHttps(unittest.IsolatedAsyncioTestCase):
+    async def test_tcp_dns_answered_via_doh_through_proxy(self):
+        answer = b"\x2b\x4d\x01\x00fake-answer"  # ascii only: the fake server sends utf-8
+        doh = await IpServer(answer.decode("latin-1")).start()
+        proxy = await HttpProxy().start()
+        r = relay.Relay(connect_timeout=3)
+        r.doh_url = f"http://127.0.0.1:{doh.port}/dns-query"
+        try:
+            route = await r.add("app", Proxy("http", "127.0.0.1", proxy.port))
+            route.dns_host = "1.1.1.1"
+            reader, writer = await upstream.open_via(Upstream("socks5", "127.0.0.1", route.port), "1.1.1.1", 53, 5)
+            query = b"\xab\xcd\x01\x00query"
+            writer.write(len(query).to_bytes(2, "big") + query)
+            n = int.from_bytes(await reader.readexactly(2), "big")
+            self.assertEqual(await reader.readexactly(n), answer)
+            writer.close()
+            self.assertTrue(doh.seen[0].startswith(b"POST /dns-query"))
+            self.assertIn(b"application/dns-message", doh.seen[0])
+            self.assertTrue(any(h.startswith(b"POST http://127.0.0.1") for h in proxy.seen))  # via the proxy
+        finally:
+            await r.stop()
+            await proxy.stop()
+            await doh.stop()
+
+
 if __name__ == "__main__":
     unittest.main()

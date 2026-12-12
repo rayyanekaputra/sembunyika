@@ -314,7 +314,12 @@ class Response:
 
 
 async def http_get(url: str, timeout: float = 15, via: Upstream | None = None) -> Response:
-    """GET a url, directly or through a proxy.
+    return await http_request("GET", url, timeout, via)
+
+
+async def http_request(method: str, url: str, timeout: float = 15, via: Upstream | None = None,
+                       body: bytes = b"", headers: dict[str, str] | None = None) -> Response:
+    """one http request, directly or through a proxy.
 
     through an http proxy, plain http urls are sent as an absolute-url GET
     (the classic proxy request) and https urls go through CONNECT.
@@ -324,6 +329,8 @@ async def http_get(url: str, timeout: float = 15, via: Upstream | None = None) -
     host = u.hostname or ""
     port = u.port or (443 if secure else 80)
     path = (u.path or "/") + (f"?{u.query}" if u.query else "")
+    req_headers = dict(headers or {})
+    req_body = body
 
     async def go() -> Response:
         absolute = via is not None and via.protocol == "http" and not secure
@@ -341,12 +348,16 @@ async def http_get(url: str, timeout: float = 15, via: Upstream | None = None) -
         try:
             target = url if absolute else path
             req = (
-                f"GET {target} HTTP/1.1\r\nHost: {u.netloc.rsplit('@', 1)[-1]}\r\n"
-                "User-Agent: sembunyika\r\nAccept: */*\r\nConnection: close\r\n"
+                f"{method} {target} HTTP/1.1\r\nHost: {u.netloc.rsplit('@', 1)[-1]}\r\n"
+                "User-Agent: sembunyika\r\nConnection: close\r\n"
             )
+            extra = {"Accept": "*/*", **req_headers}
+            if req_body or method == "POST":
+                extra["Content-Length"] = str(len(req_body))
+            req += "".join(f"{k}: {v}\r\n" for k, v in extra.items())
             if absolute and via.user:
                 req += f"Proxy-Authorization: Basic {basic_auth(via.user, via.pwd or '')}\r\n"
-            writer.write((req + "\r\n").encode())
+            writer.write((req + "\r\n").encode() + req_body)
             await writer.drain()
             status, headers = await read_head(reader)
             body = await read_body(reader, headers)

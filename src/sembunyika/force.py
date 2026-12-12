@@ -46,6 +46,7 @@ async def start(relay: Relay, name: str, proxy: Proxy, *, browser: launch.Browse
     route = None
     try:
         route = await relay.add(name, proxy, host=net.host_ip)
+        route.dns_host = netns.DNS_SERVER  # answered by the relay via doh
         await net.start_tun2socks(binary, route.port)
         ca = await before_launch(route) if before_launch else None
         if ca is not None:
