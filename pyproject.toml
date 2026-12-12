@@ -1,0 +1,19 @@
+[project]
+name = "sembunyika"
+version = "0.1.0"
+description = "hide me: launch apps through a proxy you pick"
+readme = "README.md"
+authors = [
+    { name = "rayyanekaputra", email = "rayyan.ekaputra@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "textual>=8.2.8",
+]
+
+[project.scripts]
+sembunyika = "sembunyika.__main__:main"
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14.0"]
+build-backend = "uv_build"
