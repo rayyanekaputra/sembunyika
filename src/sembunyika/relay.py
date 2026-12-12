@@ -151,8 +151,9 @@ class Relay:
         if len(route.conns) > self.max_log:
             del route.conns[: len(route.conns) - self.max_log]
 
-    async def add(self, app: str, proxy: Proxy, port: int = 0) -> Route:
-        """start listening for one app. port 0 lets the os pick a free one."""
+    async def add(self, app: str, proxy: Proxy, port: int = 0, host: str = "127.0.0.1") -> Route:
+        """start listening for one app. port 0 lets the os pick a free one.
+        force mode passes its veth address as `host`."""
         route = Route(app, proxy)
 
         async def handle(reader, writer):
@@ -163,7 +164,7 @@ class Relay:
             finally:
                 route.tasks.discard(task)
 
-        route.server = await asyncio.start_server(handle, "127.0.0.1", port)
+        route.server = await asyncio.start_server(handle, host, port)
         route.port = route.server.sockets[0].getsockname()[1]
         self.routes.append(route)
         return route

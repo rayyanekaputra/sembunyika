@@ -66,12 +66,12 @@ def profile_parent(b: Browser, home: str | None = None) -> Path:
 
 
 # ── firefox ──
-def firefox_prefs(port: int) -> dict[str, object]:
+def firefox_prefs(port: int, host: str = "127.0.0.1") -> dict[str, object]:
     """user.js prefs. names from firefox's about:config / all.js."""
     return {
         # manual proxy, socks5 to the relay, dns resolved on the proxy side
         "network.proxy.type": 1,
-        "network.proxy.socks": "127.0.0.1",
+        "network.proxy.socks": host,
         "network.proxy.socks_port": port,
         "network.proxy.socks_version": 5,
         "network.proxy.socks_remote_dns": True,
@@ -96,7 +96,7 @@ def firefox_prefs(port: int) -> dict[str, object]:
     }
 
 
-def firefox_user_js(port: int) -> str:
+def firefox_user_js(port: int, host: str = "127.0.0.1") -> str:
     def value(v):
         if isinstance(v, bool):
             return "true" if v else "false"
@@ -104,7 +104,7 @@ def firefox_user_js(port: int) -> str:
             return str(v)
         return '"' + str(v).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
-    return "".join(f'user_pref("{k}", {value(v)});\n' for k, v in firefox_prefs(port).items())
+    return "".join(f'user_pref("{k}", {value(v)});\n' for k, v in firefox_prefs(port, host).items())
 
 
 def firefox_args(profile: Path, url: str) -> list[str]:
@@ -112,12 +112,12 @@ def firefox_args(profile: Path, url: str) -> list[str]:
 
 
 # ── chromium family ──
-def chromium_args(port: int, profile: Path, url: str) -> list[str]:
+def chromium_args(port: int, profile: Path, url: str, host: str = "127.0.0.1") -> list[str]:
     return [
-        f"--proxy-server=socks5://127.0.0.1:{port}",
+        f"--proxy-server=socks5://{host}:{port}",
         # from chromium's socks proxy docs: stop the local resolver from being
         # used at all (prefetch etc.), names then only resolve on the proxy
-        "--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",
+        f"--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE {host}",
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
         "--disable-quic",
         f"--user-data-dir={profile}",
@@ -142,17 +142,33 @@ class Launched:
             shutil.rmtree(self.profile, ignore_errors=True)
 
 
-def prepare(b: Browser, port: int, url: str = START_URL, home: str | None = None) -> Launched:
-    """make the temporary profile and the command line (doesn't start anything)."""
+def prepare(b: Browser, port: int, url: str = START_URL, home: str | None = None,
+            host: str = "127.0.0.1", owner: tuple[int, int] | None = None) -> Launched:
+    """make the temporary profile and the command line (doesn't start anything).
+    under sudo, `home` is the real user's home and `owner` their (uid, gid), so
+    the browser (running as them) can use the profile."""
     parent = profile_parent(b, home)
     parent.mkdir(parents=True, exist_ok=True)
     profile = Path(tempfile.mkdtemp(prefix=f"{b.name}-", dir=parent))
     if b.kind == "firefox":
-        (profile / "user.js").write_text(firefox_user_js(port))
+        (profile / "user.js").write_text(firefox_user_js(port, host))
         argv = b.exe + firefox_args(profile, url)
     else:
-        argv = b.exe + chromium_args(port, profile, url)
+        argv = b.exe + chromium_args(port, profile, url, host)
+    if owner is not None:
+        chown_tree(parent, profile, *owner)
     return Launched(b, profile, argv=argv)
+
+
+def chown_tree(parent: Path, profile: Path, uid: int, gid: int) -> None:
+    """give the profile (and folders we created above it) to the real user."""
+    for path in [*profile.rglob("*"), profile]:
+        os.chown(path, uid, gid)
+    home = Path(os.path.expanduser(f"~{os.environ.get('SUDO_USER', '')}"))
+    p = parent
+    while p != home and home in p.parents and p.stat().st_uid == 0:
+        os.chown(p, uid, gid)
+        p = p.parent
 
 
 async def start(launched: Launched) -> Launched:
@@ -305,3 +321,16 @@ def why_not_preload(prog) -> str:
         "not-a-program": "it's not a program",
         "missing": "not found",
     }.get(prog.kind, prog.kind)
+
+
+# ── force mode ──
+async def start_force(argv: list[str], net, user, stdio_inherit: bool = True, log_path: Path | None = None):
+    """run argv inside the force-mode namespace `net` as the real `user`."""
+    cmd = net.app_command(argv, user)
+    if stdio_inherit:
+        return await asyncio.create_subprocess_exec(*cmd)
+    log_path = log_path or Path(user.home) / ".cache" / "sembunyika" / "logs" / "app.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(log_path, "ab") as out:
+        return await asyncio.create_subprocess_exec(
+            *cmd, stdin=asyncio.subprocess.DEVNULL, stdout=out, stderr=out, start_new_session=True)
