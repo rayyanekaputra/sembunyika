@@ -162,3 +162,144 @@ async def start(launched: Launched) -> Launched:
         start_new_session=True,  # ctrl+c in the tui doesn't hit the browser
     )
     return launched
+
+
+# ── preload mode ──
+PRELOAD_ENV = "SEMBUNYIKA_RELAY"
+
+
+class PreloadError(RuntimeError):
+    pass
+
+
+def preload_library(cache: str | None = None, cc: str | None = None) -> Path:
+    """build libsembunyika.so from assets/preload.c once, then reuse it.
+
+    the file name carries a hash of the source, so an updated source builds
+    a new library instead of using a stale one.
+    """
+    import hashlib
+    import subprocess
+    from importlib.resources import files
+
+    source = files("sembunyika").joinpath("assets/preload.c").read_bytes()
+    digest = hashlib.sha256(source).hexdigest()[:12]
+    out_dir = Path(cache or os.path.expanduser("~/.cache/sembunyika"))
+    lib = out_dir / f"libsembunyika-{digest}.so"
+    if lib.exists():
+        return lib
+    compiler = cc or shutil.which("cc") or shutil.which("gcc")
+    if not compiler:
+        raise PreloadError("preload mode needs a c compiler once: sudo apt install gcc")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    src = out_dir / f"preload-{digest}.c"
+    src.write_bytes(source)
+    tmp = lib.with_suffix(".tmp")
+    r = subprocess.run(
+        [compiler, "-shared", "-fPIC", "-O2", "-Wall", "-o", str(tmp), str(src), "-ldl", "-lpthread"],
+        capture_output=True, text=True,
+    )
+    src.unlink(missing_ok=True)
+    if r.returncode != 0:
+        tmp.unlink(missing_ok=True)
+        raise PreloadError(f"building the preload library failed:\n{r.stderr.strip()}")
+    tmp.rename(lib)  # rename is atomic: no half-written library is ever used
+    return lib
+
+
+def preload_env(lib: Path, port: int, base: dict[str, str] | None = None) -> dict[str, str]:
+    env = dict(os.environ if base is None else base)
+    old = env.get("LD_PRELOAD", "")
+    env["LD_PRELOAD"] = f"{lib} {old}".strip()
+    env[PRELOAD_ENV] = str(port)
+    return env
+
+
+async def start_preload(argv: list[str], lib: Path, port: int, stdio_inherit: bool = True,
+                        log_path: Path | None = None):
+    """run a program with the preload library pointed at its relay port."""
+    if stdio_inherit:
+        out = err = None
+        stdin = None
+    else:
+        log_path = log_path or Path(os.path.expanduser("~/.cache/sembunyika/logs/app.log"))
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        out = err = open(log_path, "ab")
+        stdin = asyncio.subprocess.DEVNULL
+    try:
+        return await asyncio.create_subprocess_exec(
+            *argv, env=preload_env(lib, port), stdin=stdin, stdout=out, stderr=err,
+            start_new_session=not stdio_inherit,
+        )
+    finally:
+        if out is not None:
+            out.close()
+
+
+# ── auto mode ──
+MODES = ("auto", "browser", "preload", "force")
+
+
+def browser_for(command: str) -> str | None:
+    """the browser name for a command like `firefox` or `/usr/bin/google-chrome`."""
+    base = os.path.basename(command)
+    for name, exes in BROWSERS.items():
+        if base == name or base in exes:
+            return name
+    return None
+
+
+@dataclass
+class Choice:
+    mode: str | None  # None: can't run it this way
+    reason: str
+
+
+def pick_mode(command: str, wanted: str = "auto", root: bool | None = None, inspect=None) -> Choice:
+    """the rules from PLAN.md:
+    root → force for everything (browsers keep their temporary profile).
+    no root → browser for browsers, preload for programs it can reach, refuse the rest.
+    """
+    from . import elf
+
+    if root is None:
+        root = os.geteuid() == 0
+    name = os.path.basename(command)
+    browser = browser_for(command)
+    prog = (inspect or elf.inspect)(command)
+    if prog.kind == "missing" and not browser:
+        return Choice(None, f"{name} not found")
+
+    if wanted == "browser":
+        return Choice("browser", "chosen") if browser else Choice(
+            None, f"browser mode only works for browsers ({', '.join(BROWSERS)})")
+    if wanted == "preload":
+        if prog.preloadable:
+            return Choice("preload", "chosen")
+        return Choice(None, f"preload can't reach {name}: {why_not_preload(prog)}")
+    if wanted == "force":
+        return Choice("force", "chosen") if root else Choice(None, NEEDS_ROOT)
+
+    # auto
+    if root:
+        return Choice("force", "running as root, nothing can leak")
+    if browser:
+        return Choice("browser", f"{name} is a browser")
+    if prog.preloadable:
+        what = f"{os.path.basename(prog.script)} runs on {os.path.basename(prog.path)}, which" if prog.script else name
+        return Choice("preload", f"{what} is dynamically linked")
+    return Choice(None, f"preload can't reach {name}: {why_not_preload(prog)}. {NEEDS_ROOT}")
+
+
+NEEDS_ROOT = "force mode can, but needs root: restart with sudo sembunyika"
+
+
+def why_not_preload(prog) -> str:
+    if prog.setuid:
+        return "it's setuid, and the linker ignores LD_PRELOAD for those"
+    return {
+        "static": "it's statically linked",
+        "go": "it's a go program (go skips libc, so the hook never sees its connections)",
+        "not-a-program": "it's not a program",
+        "missing": "not found",
+    }.get(prog.kind, prog.kind)

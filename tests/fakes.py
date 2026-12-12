@@ -68,9 +68,10 @@ class IpServer(Server):
 class Socks5Proxy(Server):
     """a real (tiny) socks5 proxy. with `login`, requires rfc 1929 auth."""
 
-    def __init__(self, login=None, reply=0):
+    def __init__(self, login=None, reply=0, hosts=None):
         super().__init__()
         self.login, self.reply = login, reply
+        self.hosts = hosts or {}  # name → address, like the proxy's own dns
 
     async def handle(self, reader, writer):
         try:
@@ -100,7 +101,7 @@ class Socks5Proxy(Server):
             if self.reply:
                 writer.write(bytes([5, self.reply, 0, 1]) + b"\0" * 6)
                 return
-            r2, w2 = await asyncio.open_connection(host, port)
+            r2, w2 = await asyncio.open_connection(self.hosts.get(host, host), port)
             writer.write(b"\x05\x00\x00\x01\x7f\x00\x00\x01" + struct.pack(">H", 1))
             await writer.drain()
             await asyncio.gather(pipe(reader, w2), pipe(r2, writer))

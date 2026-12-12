@@ -17,7 +17,8 @@ from pathlib import Path
 
 from . import feed, health, launch, relay, tester
 
-MODES = ("auto", "browser", "preload", "force")
+MODES = launch.MODES
+browser_for = launch.browser_for
 
 
 def err(*a, end: str = "\n") -> None:
@@ -57,6 +58,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--proxy", help="use this proxy (protocol://ip:port). default: the fastest working one")
     r.add_argument("--mode", choices=MODES, default="auto")
     r.add_argument("--failover", action="store_true", help="if the proxy dies, move to the next one instead of blocking")
+    r.add_argument("-v", "--verbose", action="store_true", help="print every connection (cli tools only print failures)")
     r.add_argument("command", nargs=argparse.REMAINDER, help="-- <cmd> [args]")
     return ap
 
@@ -132,28 +134,30 @@ async def cmd_test(a) -> int:
     return 0 if any(p.state == feed.ALIVE for p in proxies) else 1
 
 
-def browser_for(command: str) -> str | None:
-    """the browser name for a command like `firefox` or `/usr/bin/google-chrome`."""
-    base = os.path.basename(command)
-    for name, exes in health.BROWSERS.items():
-        if base == name or base in exes:
-            return name
-    return None
-
-
-def pick_mode(command: str, wanted: str) -> tuple[str | None, str]:
-    """(mode, reason). mode None means it can't run yet."""
-    browser = browser_for(command)
-    if wanted == "auto":
-        if browser:
-            return "browser", f"{os.path.basename(command)} is a browser"
-        return None, (f"{os.path.basename(command)} is not a browser. preload and force modes "
-                      "(for other apps) aren't built yet, so run only launches browsers for now")
-    if wanted == "browser":
-        if browser:
-            return "browser", "chosen"
-        return None, f"browser mode only works for browsers ({', '.join(health.BROWSERS)})"
-    return None, f"{wanted} mode isn't built yet"
+async def pick_proxy(a) -> tuple[feed.Proxy | None, list[feed.Proxy], str | None]:
+    """--proxy if given (tested first), else the fastest working one."""
+    if a.proxy:
+        proxy = feed.parse_line(a.proxy)
+        if proxy is None:
+            err(f"! not a proxy url: {a.proxy}")
+            return None, [], None
+        try:
+            real = await tester.real_ip()
+        except Exception:  # noqa: BLE001
+            real = None
+        await tester.test_proxy(proxy, real, a.timeout)
+        if proxy.state != feed.ALIVE:
+            err(f"! {proxy.url} doesn't work: {proxy.error}")
+            return None, [], real
+        if proxy.leaks:
+            err(f"! {proxy.url} leaks your real ip, refusing to use it")
+            return None, [], real
+        return proxy, [proxy], real
+    pool, real = await fetch_and_test(a)
+    proxy = feed.best(pool, make_filter(a))
+    if proxy is None:
+        err("! no working proxy matches")
+    return proxy, pool, real
 
 
 async def cmd_run(a) -> int:
@@ -161,41 +165,33 @@ async def cmd_run(a) -> int:
     if not command:
         err("nothing to run. usage: sembunyika run -- firefox")
         return 2
-    mode, reason = pick_mode(command[0], a.mode)
-    if mode is None:
-        err(f"! {reason}")
+    choice = launch.pick_mode(command[0], a.mode)
+    if choice.mode is None:
+        err(f"! {choice.reason}")
         return 2
-    b = launch.find_browser(browser_for(command[0]))
-    if b is None:
-        err(f"! {command[0]} not found")
+    if choice.mode == "force":
+        err("! force mode isn't built yet")
         return 2
-
-    pool: list[feed.Proxy] = []
-    real = None
-    if a.proxy:
-        proxy = feed.parse_line(a.proxy)
-        if proxy is None:
-            err(f"! not a proxy url: {a.proxy}")
+    browser = None
+    if choice.mode == "browser":
+        browser = launch.find_browser(browser_for(command[0]))
+        if browser is None:
+            err(f"! {command[0]} not found")
             return 2
+    lib = None
+    if choice.mode == "preload":
         try:
-            real = await tester.real_ip()
-        except Exception:  # noqa: BLE001
-            pass
-        await tester.test_proxy(proxy, real, a.timeout)
-        if proxy.state != feed.ALIVE:
-            err(f"! {proxy.url} doesn't work: {proxy.error}")
-            return 1
-        if proxy.leaks:
-            err(f"! {proxy.url} leaks your real ip, refusing to use it")
-            return 1
-    else:
-        pool, real = await fetch_and_test(a)
-        proxy = feed.best(pool, make_filter(a))
-        if proxy is None:
-            err("! no working proxy matches")
-            return 1
-    err(f"auto: {mode} ({reason}) · {proxy_line(proxy).strip()}" if a.mode == "auto"
-        else f"{mode} · {proxy_line(proxy).strip()}")
+            lib = launch.preload_library()
+        except launch.PreloadError as e:
+            err(f"! {e}")
+            return 2
+
+    proxy, pool, real = await pick_proxy(a)
+    if proxy is None:
+        return 1
+    err(f"{'auto: ' if a.mode == 'auto' else ''}{choice.mode} ({choice.reason}) · {proxy_line(proxy).strip()}")
+
+    conns: list[relay.Conn] = []
 
     async def check(p):
         await tester.test_proxy(p, real, a.timeout)
@@ -203,31 +199,45 @@ async def cmd_run(a) -> int:
 
     def on_event(route, c):
         if c.note:
-            err(f"{time.strftime('%H:%M:%S')}  ! {c.note}")
+            err(f"sembunyika: {time.strftime('%H:%M:%S')}  ! {c.note}")
         elif c.ended is not None:
-            err(f"{time.strftime('%H:%M:%S', time.localtime(c.started))}  {c.target:<40} "
-                f"↑ {c.up:>8} B  ↓ {c.down:>8} B  {c.duration:5.1f}s  {c.status}")
+            conns.append(c)
+            if a.verbose or choice.mode == "browser" or c.status != "ok":
+                err(f"sembunyika: {time.strftime('%H:%M:%S', time.localtime(c.started))}  {c.target:<40} "
+                    f"↑ {c.up:>8} B  ↓ {c.down:>8} B  {c.duration:5.1f}s  {c.status}")
 
     r = relay.Relay(on_event=on_event, check=check, on_dead=lambda route: err(
-        "! proxy dead: traffic blocked (kill switch). use --failover to move to the next proxy instead"),
+        "sembunyika: ! proxy dead: traffic blocked (kill switch). use --failover to move to the next proxy instead"),
         pick_next=lambda route: feed.best([p for p in pool if p is not route.proxy], make_filter(a)))
-    route = await r.add(b.name, proxy)
+    name = browser.name if browser else os.path.basename(command[0])
+    route = await r.add(name, proxy)
     route.failover = a.failover
-    # a url argument replaces the start page; other arguments go to the browser
-    urls = [x for x in command[1:] if "://" in x]
-    extra = [x for x in command[1:] if "://" not in x]
-    launched = launch.prepare(b, route.port, urls[0] if urls else launch.START_URL)
-    launched.argv[len(b.exe):len(b.exe)] = extra
+    launched = None
+    code = 0
     try:
-        await launch.start(launched)
-        err(f"{b.name} started on relay port {route.port}. close it or press ctrl+c to stop.")
+        if browser:
+            # a url argument replaces the start page; other arguments go to the browser
+            urls = [x for x in command[1:] if "://" in x]
+            extra = [x for x in command[1:] if "://" not in x]
+            launched = launch.prepare(browser, route.port, urls[0] if urls else launch.START_URL)
+            launched.argv[len(browser.exe):len(browser.exe)] = extra
+            await launch.start(launched)
+            process = launched.process
+            err(f"{browser.name} started on relay port {route.port}. close it or press ctrl+c to stop.")
+        else:
+            process = await launch.start_preload(command, lib, route.port)
         loop = asyncio.get_running_loop()
-        loop.add_signal_handler(signal.SIGINT, launched.process.terminate)
-        await launched.process.wait()
+        loop.add_signal_handler(signal.SIGINT, process.terminate)
+        code = await process.wait()
     finally:
         await r.stop()
-        launched.cleanup()
-    return 0
+        if launched:
+            launched.cleanup()
+    if choice.mode == "preload":
+        ok = sum(c.status == "ok" for c in conns)
+        err(f"sembunyika: {len(conns)} connections through {route.proxy.url}, {ok} ok, "
+            f"{len(conns) - ok} failed or blocked")
+    return code if code >= 0 else 128 - code
 
 
 def run_cli(argv: list[str]) -> int:

@@ -26,13 +26,6 @@ class Parsing(unittest.TestCase):
         self.assertEqual(cli.browser_for("brave-browser"), "brave")
         self.assertIsNone(cli.browser_for("curl"))
 
-    def test_pick_mode(self):
-        self.assertEqual(cli.pick_mode("firefox", "auto")[0], "browser")
-        self.assertIsNone(cli.pick_mode("python3", "auto")[0])
-        self.assertIn("aren't built yet", cli.pick_mode("python3", "auto")[1])
-        self.assertIsNone(cli.pick_mode("curl", "browser")[0])
-        self.assertIsNone(cli.pick_mode("firefox", "force")[0])
-
     def test_read_proxies(self):
         with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as f:
             f.write("socks5://1.2.3.4:1080\n# c\nhttp://5.6.7.8:80\n")
@@ -93,10 +86,10 @@ class Commands(unittest.IsolatedAsyncioTestCase):
         self.assertIn("dead: timed out", out)
         self.assertNotIn("1.1.1.1", out)
 
-    async def test_run_refuses_non_browser(self):
-        code, _, err = await self.run_cmd(["run", "--", "curl", "https://x"])
+    async def test_run_refuses_unreachable(self):
+        code, _, err = await self.run_cmd(["run", "--", "definitely-not-a-command-xyz"])
         self.assertEqual(code, 2)
-        self.assertIn("not a browser", err)
+        self.assertIn("not found", err)
 
     async def test_run_needs_command(self):
         code, _, err = await self.run_cmd(["run"])
