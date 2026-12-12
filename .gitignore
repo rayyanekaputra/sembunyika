@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+build/
+dist/
+free-proxy-list.txt
+working-proxies.txt

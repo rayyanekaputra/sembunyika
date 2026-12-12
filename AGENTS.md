@@ -1,0 +1,258 @@
+# sembunyika
+
+**sembunyika**: makassar-bahasa dialect for "hide me". pick an app, pick a proxy, and everything that app sends goes through it.
+
+> this project is **python + textual**, same as `../logski`. the tui should look and feel like logski.
+
+> **read `PLAN.md` first.** it has the final plan: decisions made since this file was written (tabs, layout, auto mode), milestone order and the tests for each milestone. where the two disagree, `PLAN.md` wins.
+
+## what it is
+
+an interactive terminal app (plus a cli mode) that launches apps, services, custom tools and especially browsers so that all their traffic goes through a proxy the user picks. each app can get its own proxy. every connection shows up in a live log, burp-style.
+
+sembunyika never changes the system's global network settings. it only affects the apps it launches.
+
+## features
+
+1. **live proxy feed:** fetch proxies from an endpoint, test them in the background, show them ranked by speed with alive/dead status, refresh every few minutes.
+2. **freedom:** filter by protocol (http, socks4, socks5) and country, pick any proxy, edit its properties, pin favorites, test one on demand.
+3. **force apps through a proxy (the hard part):** launch an app so it can only reach the internet through sembunyika. different apps can use different proxies at the same time. a live log shows what each app opens.
+4. **endpoints:** proxyscrape.com is the default, with credit shown in the ui. free api by default, paid api with an api key, plus custom endpoint urls.
+5. **copy:** in interactive mode, move to a proxy with the keyboard and copy it in one key, for users who'd rather set the proxy up in an app themselves.
+
+## how forcing works
+
+every launched app talks to **one local relay inside sembunyika** (socks5 on `127.0.0.1`). the relay sends each connection to the proxy assigned to that app and records it for the live log.
+
+three ways to get an app into the relay:
+
+| mode | how | root | catches | misses |
+|---|---|---|---|---|
+| **browser** (default for browsers) | chromium: `--proxy-server=socks5://127.0.0.1:<port>` plus a temporary `--user-data-dir`. firefox: a temporary profile with proxy prefs, `network.proxy.socks_remote_dns = true` | no | all browser traffic, dns included | nothing the browser does |
+| **preload** (fallback) | `LD_PRELOAD` library that hooks `connect()` (proxychains-style), or `proxychains4` if installed | no | most dynamically linked tools (curl, python, ssh) | static binaries (many go tools), udp, custom dns |
+| **force** (C) | run the app in its own network namespace whose only route is a tun device leading into the relay | **yes** | everything: any binary, dns, no leaks possible | nothing. if the relay stops, the app has no internet |
+
+- force mode is **opt-in**. sembunyika never asks for sudo by default. when the user picks force mode, explain why root is needed and tell them to restart with `sudo`.
+- under sudo, launch the app itself as the real user (`SUDO_UID`/`SUDO_GID`), with their `HOME`, display and wayland/x11 env, so browsers don't run as root.
+- open decision: how to turn tun packets back into connections (tun2socks). options: an existing `tun2socks` binary, or writing it ourselves. ask the user before adding either.
+
+## proxy failure
+
+- **default: kill switch.** if an app's proxy dies, block that app's traffic and warn the user in the ui. never fall back to a direct connection.
+- the user can switch an app (or globally) to **failover**: move to the next working proxy that matches the same filters, and log the switch.
+
+## https inspection (later milestone)
+
+- default live log: app, host, port, proxy used, bytes up and down, duration, status. no decryption.
+- opt-in, per app: burp/mitmproxy-style decryption. sembunyika generates its own ca under `~/.local/share/sembunyika/`. browsers get it through their temporary profile, cli tools through `SSL_CERT_FILE` / `REQUESTS_CA_BUNDLE` / `NODE_EXTRA_CA_CERTS`. never install the ca system-wide.
+- apps that pin certificates will refuse to connect. show that clearly, don't hide it.
+- possible dependency: `mitmproxy` as a library. ask first.
+
+## proxyscrape
+
+- free endpoint (default, no key):
+  `https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&proxy_format=protocolipport&format=text`
+  - returns one `protocol://ip:port` per line. `&protocol=http|socks4|socks5` filters it (verified 2026-12-12).
+- paid: the user enters an api key. the exact paid api format is **unknown**: check proxyscrape's docs before building it, don't guess.
+- credit proxyscrape.com in the picker/feed (e.g. dim `proxies from proxyscrape.com`).
+- custom endpoints: any url that returns one proxy per line. if a line has no protocol, the user picks one for that endpoint.
+- never print or log api keys. mask them in the ui (`ps_…a1b2`).
+
+## health check
+
+shown at the top of the main screen, like a status bar, and in full with a key (e.g. `!`):
+
+- running as root or not (force mode available or not)
+- `/dev/net/tun` present, `ip` (iproute2) available
+- proxyscrape (or the custom endpoint) reachable
+- relay listening, its port
+- browsers found (firefox, chromium, google-chrome, brave…), including snap/flatpak versions
+- the user's real public ip, so they can compare it with each proxy's exit ip
+
+## stack
+
+- python 3.12+, managed with **uv**
+- **textual** for the interface
+- **nuitka** for a single linux binary (same build setup as logski)
+- relay and proxy tester: stdlib `asyncio` sockets, no `requests`
+- target: **ubuntu** (26.04 tested) only for now
+- tests: stdlib `unittest`, no pytest
+- runtime dependency: textual only. anything else needs the user's ok first.
+
+## naming
+
+- the ui says **protocol**, never "scheme". `socks5://1.2.3.4:1080` is "protocol, ip, port".
+
+## style rules
+
+follow logski's:
+
+- all ui text, docs and comments are lowercase.
+- key hints spell out the key, in **bold**: `ctrl+r`, `esc`, `tab`, `space`, `enter`. never `^r`.
+- emphasis comes from color and weight, not capitals: bold for titles, focus, the selected row and keys; dim for timestamps, counters and unfocused panels; italic for hints.
+- status colors: green alive, red dead or blocked, amber testing or warning, dim unknown.
+- footers only list keys that already work.
+- same layout as logski: a box filling the terminal, title bar with name and description, ascii art on the left (the user will supply it), list on the right, credits under the art, key hints in the bottom border. small terminals hide the art.
+- credits line: "created by rayyanekaputra and opus 5.5".
+
+## screens (draft)
+
+### 1. main
+
+```
+┌─ sembunyika ── mean `hide me` in makassar-bahasa dialect. ── ● relay :1080 ──┐
+│  ✓ root  ✓ tun  ✓ proxyscrape  real ip 36.x.x.x                              │
+│                                                                              │
+│  <ascii art>     proxies                       227 alive · 488 · 2m ago      │
+│                  ▸ socks5  128.199.202.122:1080  sg   394ms  ● alive         │
+│                    http    103.65.237.92:5678    id   335ms  ● alive         │
+│                    socks4  68.1.210.189:4145     us     ─    ○ dead          │
+│                                                                              │
+│                  apps                                                        │
+│                    firefox   → socks5 128.199.202.122  force  ● 12 conns     │
+│                    curl      → http 103.65.237.92      preload               │
+│                                                                              │
+│  do it here easily.                                                          │
+│  created by rayyanekaputra and opus 5.5                                      │
+│  proxies from proxyscrape.com                                                │
+└─ ↑↓ move  enter use  y copy  t test  / filter  a add app  q quit ────────────┘
+```
+
+### 2. live log (per app or all apps)
+
+```
+┌─ firefox ● live ── socks5 128.199.202.122:1080 ── kill switch ───────────────┐
+│ 14:02:11  firefox  youtube.com:443          ↑ 12 KB   ↓ 340 KB   2.1s  ok    │
+│ 14:02:12  firefox  i.ytimg.com:443          ↑ 3 KB    ↓ 88 KB    0.4s  ok    │
+│ 14:02:15  firefox  telemetry.mozilla.org    blocked: proxy dead              │
+└─ space pause  / filter  esc back ────────────────────────────────────────────┘
+```
+
+### 3. launch an app (`a`)
+
+```
+┌ launch an app ───────────────────────────────────────────┐
+│                                                          │
+│  app      [ firefox                          ▾ ]         │
+│  proxy    socks5 128.199.202.122:1080  sg  394ms         │
+│                                                          │
+│  mode     ▸ browser   temporary profile, no root         │
+│             preload   for cli tools, no root             │
+│             force     catches everything, needs sudo     │
+│                                                          │
+│  if the proxy dies  ▸ block + warn    failover           │
+│                                                          │
+└─────────────────────────────────── enter launch  esc back ┘
+```
+
+### 4. force mode without root
+
+```
+┌ ! force mode needs root ─────────────────────────────────┐
+│                                                          │
+│ force mode puts the app in its own network, where the    │
+│ only way out is through sembunyika. nothing can leak,    │
+│ not even dns. making that network needs root.            │
+│                                                          │
+│ restart with:                                            │
+│   sudo sembunyika                                        │
+│                                                          │
+│ apps still run as you, not as root.                      │
+└─────────────────────────────────────────────── esc close ┘
+```
+
+- title and border amber, bold, like logski's kernel popup. the command bold, accent color.
+
+### 5. copy menu (`y` on a proxy)
+
+```
+  copy as   ▸ socks5://128.199.202.122:1080
+              128.199.202.122:1080
+              socks5 128.199.202.122 1080    (proxychains line)
+```
+
+### notes on the drafts
+
+- the main screen's health line shows `✗ not root (force off)` when not under sudo.
+- proxies whose exit ip equals the real ip are flagged `! leaks ip` (amber).
+- in the live log, when an app's proxy dies: a `blocked` row with a hint line under it, and a bottom notice `! proxy dead · press f to fail over to the next one`.
+- the cat in the drafts is logski's art as a stand-in; the user will supply sembunyika's own.
+
+## open questions (ask the user)
+
+- proxies and apps on one screen (as drafted) or separate tabs?
+- health check: one line (as drafted) or a fuller panel?
+- force mode: use an existing `tun2socks` binary (recommended) or write our own?
+- https inspection: ok to depend on `mitmproxy`?
+- proxyscrape paid api: format still to be checked in their docs.
+
+## cli mode
+
+the same features without the tui. draft:
+
+```
+sembunyika                                         # interactive
+sembunyika fetch [--protocol socks5] [-o file]     # fetch + test, print working proxies
+sembunyika test <proxy|file>...                    # test given proxies
+sembunyika run [--proxy P|--fastest] [--mode browser|preload|force] -- <cmd> [args]
+```
+
+## layout (planned)
+
+```
+pyproject.toml
+src/sembunyika/
+  __main__.py   entry point, cli parsing
+  app.py        textual app, screens, keybindings
+  feed.py       endpoints, fetching, proxy list
+  tester.py     testing proxies (exit ip, latency)
+  relay.py      local socks5 relay, per-app routing, connection log
+  upstream.py   connecting through http / socks4 / socks5 proxies
+  launch.py     browser / preload / force launchers
+  netns.py      namespaces + tun (force mode)
+  health.py     health checks
+  widgets/
+tests/
+scripts/build.sh
+```
+
+`proxy_tester.py` in the repo root is the prototype for `tester.py` and `upstream.py`.
+
+## milestones (draft, not started)
+
+1. **feed + tester:** fetch, test, ranked list in the tui, filter, copy with `y`, health bar, proxyscrape credit
+2. **relay + browser mode:** local relay, launch firefox/chromium through a picked proxy, live connection log
+3. **per-app proxies + kill switch:** several apps on different proxies, kill switch, failover option
+4. **force mode:** sudo detection, netns + tun, launch as the real user
+5. **preload mode:** fallback for cli tools
+6. **cli mode**
+7. **proxyscrape paid + custom endpoints**
+8. **https inspection** (opt-in)
+9. **nuitka build**
+
+## working rules
+
+- **don't implement anything until the user explicitly says go.** plan each milestone and wait for go.
+- explain python, textual, asyncio and networking ideas briefly as they come up, like a mentor.
+- ask before adding any dependency other than textual.
+- keep changes small; ask before large refactors.
+- for every change, say how to test it by hand (which command, which app to launch, what ip to expect).
+- verify leaks for real: check the exit ip and dns from inside the launched app, don't assume.
+- don't make up api formats or protocol details: check docs or rfcs (socks5: rfc 1928, auth: rfc 1929) and say when something is a guess.
+- commit each milestone and each fix once the folder is a git repo.
+- before saying something works, run it: unit tests, plus the real app.
+
+## known gotchas
+
+- free proxies are often dead, slow, transparent (leak your real ip) or tampering. compare each exit ip with the real ip and flag leaks.
+- some http proxies answer with chunked bodies; the tester must handle `Transfer-Encoding: chunked`.
+- `socks5h` vs `socks5`: resolve hostnames on the proxy side, or dns leaks.
+- snap firefox/chromium ignore some flags and can't see files outside `$HOME`; put temporary profiles under `$HOME`.
+
+## backlog
+
+- other distros
+- udp through socks5
+- proxy chaining
+- saving app → proxy assignments between sessions
+- country lookup for proxies without one
