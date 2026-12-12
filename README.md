@@ -18,19 +18,63 @@ no system-wide vpn stuff, no touching your network settings. only the apps you l
 
 ## install
 
-needs ubuntu (26.04 tested), python 3.12+ and [uv](https://docs.astral.sh/uv/).
+needs ubuntu (26.04 tested). there are 3 kinds of dependencies: python ones (uv handles them), system ones (apt), and one binary you download yourself.
+
+### 1. uv (python stuff)
+
+install [uv](https://docs.astral.sh/uv/) if you don't have it:
 
 ```
-sudo apt install wl-clipboard     # so y copy works (gnome terminal ignores osc 52)
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+then in this folder:
+
+```
 uv sync
+```
+
+that pulls python 3.12+ if needed, plus the python deps:
+
+- `textual`: the tui
+- `mitmproxy`: https inspection
+
+### 2. apt (system stuff)
+
+```
+sudo apt install wl-clipboard gcc libnss3-tools iproute2
+```
+
+| package | needed for | required? |
+|---|---|---|
+| `wl-clipboard` | `y` copy on wayland (gnome terminal ignores osc 52). on x11 use `xclip` instead | yes, if you want copy |
+| `gcc` | preload mode builds its little library on first use | for preload mode |
+| `libnss3-tools` | `certutil`, puts the ca into firefox's temp profile | for https inspection in firefox |
+| `iproute2` | the `ip` command, builds force mode's network | for force mode (ubuntu already has it) |
+
+### 3. tun2socks (manual download, force mode only)
+
+force mode uses [xjasonlyu/tun2socks](https://github.com/xjasonlyu/tun2socks) v2.7.0. it's not in apt or pip, so grab it from github:
+
+1. open https://github.com/xjasonlyu/tun2socks/releases/tag/v2.7.0
+2. download `tun2socks-linux-amd64.zip` (or `-arm64` if you're on arm)
+3. unzip and put it in your path:
+
+```
+unzip tun2socks-linux-amd64.zip
+sudo install -m 755 tun2socks-linux-amd64 /usr/local/bin/tun2socks
+tun2socks -version
+```
+
+skip this if you don't need force mode.
+
+### run it
+
+```
 uv run sembunyika
 ```
 
-optional:
-
-- `tun2socks` (xjasonlyu, v2.7.0) in `/usr/local/bin` for force mode
-- `gcc` for preload mode (builds its little library on first use)
-- `libnss3-tools` if you want https inspection in firefox
+the health bar at the top tells you what's missing (`✗ clipboard`, `✗ tun2socks`, etc).
 
 ## the tui
 
