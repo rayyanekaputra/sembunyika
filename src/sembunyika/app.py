@@ -13,7 +13,7 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import Screen
 from textual.widgets import ContentSwitcher, Input, Static
 
-from . import feed, force, health, launch, netns, tester
+from . import feed, force, health, inspect_tls, launch, netns, tester
 from .health import Check
 from .relay import Relay
 from .widgets.apps_list import AppsList, Running
@@ -237,6 +237,7 @@ class Sembunyika(App):
         self.proxies: list[feed.Proxy] = []
         self.real_ip: str | None = None
         self.dirty = False
+        self.inspector = None  # started on first inspected app
         self.relay = Relay(on_event=self.mark_dirty, check=self.check_proxy,
                            pick_next=self.next_proxy, on_dead=self.proxy_died)
         self.browsers: list[str] = []
@@ -315,28 +316,44 @@ class Sembunyika(App):
             return
         proxy = proxy or feed.best(self.proxies)
 
-        def chosen(choice: tuple[str, str, bool] | None) -> None:
+        def chosen(choice: tuple[str, str, bool, bool] | None) -> None:
             if not choice or not proxy:
                 return
-            kind, what, failover = choice
+            kind, what, failover, inspect = choice
             if kind == "browser":
-                self.launch_browser(what, proxy, failover)
+                self.launch_browser(what, proxy, failover, inspect)
             else:
-                self.launch_command(what, proxy, failover)
+                self.launch_command(what, proxy, failover, inspect)
 
         self.push_screen(LaunchScreen(self.browsers, proxy), chosen)
 
+    async def inspect_route(self, route, inspect: bool):
+        """turn on https inspection for a route; returns the ca path (or None)."""
+        if not inspect:
+            return None
+        if self.inspector is None:
+            self.inspector = inspect_tls.make_inspector(self.relay, inspect_tls.ca_dir(netns.real_user().home))
+        await inspect_tls.attach(self.relay, self.inspector, route)
+        return self.inspector.confdir / inspect_tls.CA_NAME
+
     @work(group="launch")
-    async def launch_browser(self, name: str, proxy: feed.Proxy, failover: bool = False) -> None:
+    async def launch_browser(self, name: str, proxy: feed.Proxy, failover: bool = False,
+                             inspect: bool = False) -> None:
         b = launch.find_browser(name)
         if b is None:
             self.notify(f"{name} not found", severity="error")
             return
         if launch.pick_mode(name).mode == "force":
-            await self.launch_forced(name, proxy, failover, browser=b)
+            await self.launch_forced(name, proxy, failover, browser=b, inspect=inspect)
             return
         route = await self.add_route(name, proxy, failover)
-        launched = launch.prepare(b, route.port)
+        try:
+            ca = await self.inspect_route(route, inspect)
+            launched = launch.prepare(b, route.port, inspect_ca=ca)
+        except inspect_tls.InspectError as e:
+            await self.relay.remove(route)
+            self.notify(str(e), severity="error", timeout=10)
+            return
         try:
             await launch.start(launched)
         except OSError as e:
@@ -364,7 +381,8 @@ class Sembunyika(App):
         self.watch_app(app)
 
     @work(group="launch")
-    async def launch_command(self, cmdline: str, proxy: feed.Proxy, failover: bool = False) -> None:
+    async def launch_command(self, cmdline: str, proxy: feed.Proxy, failover: bool = False,
+                             inspect: bool = False) -> None:
         """any program, through the preload library. its output goes to a log
         file, since the tui owns the terminal."""
         import shlex
@@ -378,7 +396,7 @@ class Sembunyika(App):
         if choice.mode == "force":
             name = Path(argv[0]).name
             log = Path(netns.real_user().home) / ".cache" / "sembunyika" / "logs" / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}.log"
-            await self.launch_forced(name, proxy, failover, argv=argv, log=log)
+            await self.launch_forced(name, proxy, failover, argv=argv, log=log, inspect=inspect)
             return
         if choice.mode != "preload":
             self.notify(choice.reason, severity="error", timeout=6)
@@ -392,7 +410,9 @@ class Sembunyika(App):
         route = await self.add_route(name, proxy, failover)
         log = Path.home() / ".cache" / "sembunyika" / "logs" / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}.log"
         try:
-            process = await launch.start_preload(argv, lib, route.port, stdio_inherit=False, log_path=log)
+            ca = await self.inspect_route(route, inspect)
+            process = await launch.start_preload(argv, lib, route.port, stdio_inherit=False, log_path=log,
+                                                 extra_env=inspect_tls.tool_env(ca) if ca else None)
         except OSError as e:
             await self.relay.remove(route)
             self.notify(f"could not start {name}: {e}", severity="error")
@@ -401,10 +421,15 @@ class Sembunyika(App):
         self.started(Running(name, route, launched, mode="preload"), proxy)
         self.notify(f"{name} → {proxy.url} · output in {log}", timeout=6)
 
-    async def launch_forced(self, name, proxy, failover, browser=None, argv=None, log=None) -> None:
+    async def launch_forced(self, name, proxy, failover, browser=None, argv=None, log=None,
+                            inspect: bool = False) -> None:
+        async def before(route):
+            return await self.inspect_route(route, inspect)
+
         try:
-            forced = await force.start(self.relay, name, proxy, browser=browser, argv=argv, log_path=log)
-        except (netns.ForceError, OSError) as e:
+            forced = await force.start(self.relay, name, proxy, browser=browser, argv=argv, log_path=log,
+                                       before_launch=before)
+        except (netns.ForceError, inspect_tls.InspectError, OSError) as e:
             self.notify(str(e), severity="error", timeout=10)
             return
         forced.route.failover = failover
@@ -426,6 +451,8 @@ class Sembunyika(App):
         if app.exited:
             return
         app.exited = True
+        if app.route.inspect_port and self.inspector is not None:
+            await self.inspector.remove(app.route.entry_port)
         if getattr(app, "forced", None):
             await app.forced.net.teardown()
         await self.relay.remove(app.route)
@@ -470,6 +497,8 @@ class Sembunyika(App):
                 a.launched.cleanup()
                 if getattr(a, "forced", None):
                     await a.forced.net.teardown()
+        if self.inspector is not None:
+            await self.inspector.stop()
         await self.relay.stop()
         self.workers.cancel_all()
         await asyncio.sleep(0)

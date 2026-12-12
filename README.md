@@ -8,6 +8,9 @@ uv run sembunyika fetch --protocol socks5 -o w.txt  # fetch + test, print workin
 uv run sembunyika test socks5://1.2.3.4:1080 w.txt  # test given proxies
 uv run sembunyika run -- firefox                    # firefox through the fastest working proxy
 uv run sembunyika run --failover --country sg -- google-chrome
+uv run sembunyika run -- python3 iloveyou.py        # any dynamically linked tool (preload)
+uv run sembunyika run --inspect -- curl https://x   # decrypt and print each request
+sudo uv run sembunyika run -- httpx -u https://x    # force mode: own network, needs tun2socks
 uv run python -m unittest discover -s tests -t .    # tests
 ```
 

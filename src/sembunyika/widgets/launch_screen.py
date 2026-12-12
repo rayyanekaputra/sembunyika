@@ -27,8 +27,8 @@ def proxy_line(p: Proxy | None) -> Text:
     return t
 
 
-class LaunchScreen(ModalScreen[tuple[str, str, bool] | None]):
-    """returns (kind, what, failover): ("browser", "firefox", …) or
+class LaunchScreen(ModalScreen[tuple[str, str, bool, bool] | None]):
+    """returns (kind, what, failover, inspect): ("browser", "firefox", …) or
     ("command", "python3 iloveyou.py", …). None if cancelled."""
 
     DEFAULT_CSS = """
@@ -52,6 +52,7 @@ class LaunchScreen(ModalScreen[tuple[str, str, bool] | None]):
         Binding("down,j", "move(1)", show=False),
         Binding("left,right", "toggle_failover", show=False),
         Binding("ctrl+f", "toggle_failover", show=False, priority=True),
+        Binding("ctrl+t", "toggle_inspect", show=False, priority=True),
         Binding("enter", "launch", show=False),
         Binding("escape,q", "close", show=False),
     ]
@@ -63,6 +64,7 @@ class LaunchScreen(ModalScreen[tuple[str, str, bool] | None]):
         self.proxy = proxy
         self.cursor = 0
         self.failover = False  # default: kill switch
+        self.inspect = False  # https inspection is opt-in
 
     def compose(self) -> ComposeResult:
         with Vertical_():
@@ -79,7 +81,7 @@ class LaunchScreen(ModalScreen[tuple[str, str, bool] | None]):
         self.draw()
 
     def draw_footer(self) -> None:
-        pairs = [("↑↓", "app"), ("ctrl+f" if self.on_other else "←→", "if dead")]
+        pairs = [("↑↓", "app"), ("ctrl+f" if self.on_other else "←→", "if dead"), ("ctrl+t", "inspect")]
         if self.proxy:
             pairs.append(("enter", "launch"))
         self.query_one(Vertical_).border_subtitle = keys(*pairs, ("esc", "back"))
@@ -140,6 +142,12 @@ class LaunchScreen(ModalScreen[tuple[str, str, bool] | None]):
         hint = ("moves to the next working proxy, same filters" if self.failover
                 else "the app goes offline, never a direct connection")
         t.append("\n" + hint + "\n", style="italic dim")
+        t.append("\ninspect https      ", style="dim")
+        for i, label in enumerate(("off", "on")):
+            here = (i == 1) == self.inspect
+            t.append(("▸ " if here else "  ") + label + "    ", style="bold" if here else "dim")
+        if self.inspect:
+            t.append("\ndecrypts with sembunyika's own ca. pinned apps will refuse\n", style="italic dim")
         self.query_one("#bottom", Static).update(t)
         self.draw_footer()
 
@@ -157,6 +165,10 @@ class LaunchScreen(ModalScreen[tuple[str, str, bool] | None]):
         self.failover = not self.failover
         self.draw()
 
+    def action_toggle_inspect(self) -> None:
+        self.inspect = not self.inspect
+        self.draw()
+
     def action_launch(self) -> None:
         if not self.proxy:
             return
@@ -164,13 +176,13 @@ class LaunchScreen(ModalScreen[tuple[str, str, bool] | None]):
             cmd = self.query_one("#cmd", Input).value.strip()
             choice = pick_mode(cmd.split()[0]) if cmd else None
             if choice and choice.mode in ("preload", "force"):
-                self.dismiss(("command", cmd, self.failover))
+                self.dismiss(("command", cmd, self.failover, self.inspect))
             elif choice and NEEDS_ROOT in choice.reason:
                 from .popups import ForcePopup
 
                 self.app.push_screen(ForcePopup())
             return
-        self.dismiss(("browser", self.apps[self.cursor], self.failover))
+        self.dismiss(("browser", self.apps[self.cursor], self.failover, self.inspect))
 
     def action_close(self) -> None:
         self.dismiss(None)

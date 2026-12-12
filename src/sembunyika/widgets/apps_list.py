@@ -52,6 +52,8 @@ class AppsList(Widget):
         t.append(f"→ {p.protocol} {p.address:<22}  ", style="" if here else "dim")
         t.append(f"{a.mode:<9}", style="dim")
         t.append(f"{'failover' if a.route.failover else 'kill switch':<13}", style="dim")
+        if a.route.inspect_port:
+            t.append("inspect  ", style=f"bold")
         n = sum(not c.note for c in a.route.conns)
         if a.exited:
             t.append(f"○ closed · {n} conns", style="dim")

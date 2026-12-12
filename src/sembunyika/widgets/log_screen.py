@@ -15,7 +15,7 @@ from textual.widgets import Input, Static
 
 from ..relay import Conn
 from .apps_list import Running
-from .style import AMBER, GREEN, RED, keys
+from .style import ACCENT, AMBER, GREEN, RED, keys
 
 
 def size(n: int) -> str:
@@ -40,6 +40,16 @@ def conn_row(c: Conn, host_w: int = 30) -> Text:
     if c.note:
         t.append(f"{c.app:<9}", style="dim")
         t.append("! " + c.note, style=f"bold {AMBER}")
+        return t
+    if c.request:
+        t.append(f"{c.app:<9}", style="dim")
+        req = c.request if len(c.request) <= 70 else c.request[:69] + "…"
+        if c.status.startswith("refused"):
+            t.append(f"{req}  ", style=RED)
+            t.append(c.status, style=f"bold {RED}")
+        else:
+            t.append(f"{req}  ", style=ACCENT)
+            t.append(c.status, style=RED if c.status.startswith("failed") else "dim")
         return t
     t.append(f"{c.app:<9}", style="dim")
     target = c.target if len(c.target) <= host_w else c.target[: host_w - 1] + "…"
@@ -121,7 +131,8 @@ class LogScreen(Screen):
         state = "[#ffaf00]❚❚ paused[/]" if self.view.frozen is not None else (
             "[#87d787]● live[/]" if live else "[dim]○ closed[/dim]")
         proxies = " · ".join(sorted({f"{a.route.proxy.protocol} {a.route.proxy.address}" for a in self.apps}))
-        policies = " · ".join(sorted({"failover" if a.route.failover else "kill switch" for a in self.apps}))
+        policies = " · ".join(sorted({"failover" if a.route.failover else "kill switch" for a in self.apps}
+                                     | ({"inspecting https"} if any(a.route.inspect_port for a in self.apps) else set())))
         frame.border_title = f"[b]{self.title_text}[/b] {state} ── {proxies} ── {policies}"
         dead = self.dead_apps()
         note = self.query_one("#deadnote", Static)

@@ -115,7 +115,7 @@ class Tui(unittest.IsolatedAsyncioTestCase):
             self.assertIn("http 103.65.237.92:5678", text)
             self.assertIn("auto: browser", text)
             await pilot.press("down", "enter")
-            launched.assert_called_once_with("chrome", app.proxies[1], False)
+            launched.assert_called_once_with("chrome", app.proxies[1], False, False)
 
     async def test_dead_proxy_not_launched(self):
         app, pilot = await self.run_app()
@@ -166,7 +166,7 @@ class Tui(unittest.IsolatedAsyncioTestCase):
             await pilot.press("enter", "right")
             self.assertIn("▸ failover", screen_text(app))
             await pilot.press("enter")
-            launched.assert_called_once_with("firefox", app.proxies[1], True)
+            launched.assert_called_once_with("firefox", app.proxies[1], True, False)
 
     async def test_dead_proxy_notice_and_fail_over(self):
         app, pilot = await self.run_app()
@@ -200,7 +200,7 @@ class Tui(unittest.IsolatedAsyncioTestCase):
             await pilot.pause(0.1)
             self.assertIn("auto: preload", screen_text(app))
             await pilot.press("enter")
-            launched.assert_called_once_with("python3 -V", app.proxies[1], False)
+            launched.assert_called_once_with("python3 -V", app.proxies[1], False, False)
 
     async def test_other_command_refused(self):
         app, pilot = await self.run_app()
@@ -233,6 +233,20 @@ class Tui(unittest.IsolatedAsyncioTestCase):
             self.assertIn("sudo sembunyika", text)
             await pilot.press("escape")
             self.assertNotIsInstance(app.screen, ForcePopup)
+
+    async def test_inspect_toggle_and_rows(self):
+        app, pilot = await self.run_app()
+        app.browsers = ["chrome"]
+        with mock.patch.object(Sembunyika, "launch_browser") as launched:
+            await pilot.press("enter", "ctrl+t")
+            self.assertIn("pinned apps will refuse", screen_text(app))
+            await pilot.press("enter")
+            launched.assert_called_once_with("chrome", app.proxies[1], False, True)
+        from sembunyika.widgets.log_screen import conn_row
+        c = Conn(1, "chrome", "", 0, "x", status="200 · 13 B", request="GET https://api.ipify.org/")
+        self.assertIn("GET https://api.ipify.org/  200 · 13 B", conn_row(c).plain)
+        bad = Conn(2, "chrome", "", 0, "x", status="refused: the app refused our certificate", request="tls bank.test")
+        self.assertIn("refused", conn_row(bad).plain)
 
 
 if __name__ == "__main__":

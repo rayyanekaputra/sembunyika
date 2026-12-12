@@ -9,11 +9,11 @@ final plan, written 2026-12-12. `AGENTS.md` has the design and the rules; this f
 | 1. feed + tester | **done**. country codes come from proxyscrape's json format. tests run over https, and http proxies get a plain-http leak check (catches x-forwarded-for) |
 | 2. relay + browser mode | **done**. one relay port per app (that's how the relay knows the app). verified in snap firefox and chrome: exit ip = proxy ip, dns resolved on the proxy |
 | 3. per-app proxies + kill switch | **done**. 3 failures in a row → re-test → block or fail over |
-| 4. force mode | next: uses an existing `tun2socks` binary |
-| 5. preload mode | next: our own small `LD_PRELOAD` library (c, built with gcc on first use) |
-| 6. cli mode | **done** for browsers. `run` refuses other apps until 4/5 exist |
+| 4. force mode | **built, not yet run as root**. netns + veth + tun + `tun2socks` v2.7.0; unit-tested with a fake runner. ubuntu blocks unprivileged namespaces, so the real test needs `sudo` |
+| 5. preload mode | **done**. own `LD_PRELOAD` library (built with gcc on first use). verified: curl, python. go programs bypass libc, so they're detected and refused |
+| 6. cli mode | **done**. `run` picks browser / preload / force automatically, `--inspect` for https |
 | 7. custom endpoints | not started. paid proxyscrape moved to the backlog |
-| 8. https inspection | ok to use `mitmproxy` |
+| 8. https inspection | **done**. in-process mitmproxy between relay and proxy. verified: curl, python, chrome. firefox needs `libnss3-tools` (certutil) |
 | 9. nuitka build | not started |
 
 ## decisions so far
