@@ -34,19 +34,19 @@ three ways to get an app into the relay:
 
 - force mode is **opt-in**. sembunyika never asks for sudo by default. when the user picks force mode, explain why root is needed and tell them to restart with `sudo`.
 - under sudo, launch the app itself as the real user (`SUDO_UID`/`SUDO_GID`), with their `HOME`, display and wayland/x11 env, so browsers don't run as root.
-- open decision: how to turn tun packets back into connections (tun2socks). options: an existing `tun2socks` binary, or writing it ourselves. ask the user before adding either.
+- decided: force mode uses the existing `tun2socks` binary (xjasonlyu/tun2socks, v2.7.0), installed by the user in /usr/local/bin.
 
 ## proxy failure
 
 - **default: kill switch.** if an app's proxy dies, block that app's traffic and warn the user in the ui. never fall back to a direct connection.
 - the user can switch an app (or globally) to **failover**: move to the next working proxy that matches the same filters, and log the switch.
 
-## https inspection (later milestone)
+## https inspection
 
 - default live log: app, host, port, proxy used, bytes up and down, duration, status. no decryption.
 - opt-in, per app: burp/mitmproxy-style decryption. sembunyika generates its own ca under `~/.local/share/sembunyika/`. browsers get it through their temporary profile, cli tools through `SSL_CERT_FILE` / `REQUESTS_CA_BUNDLE` / `NODE_EXTRA_CA_CERTS`. never install the ca system-wide.
 - apps that pin certificates will refuse to connect. show that clearly, don't hide it.
-- possible dependency: `mitmproxy` as a library. ask first.
+- decided: `mitmproxy` is a dependency (in-process, between the relay and the app's proxy).
 
 ## proxyscrape
 
@@ -77,7 +77,8 @@ shown at the top of the main screen, like a status bar, and in full with a key (
 - relay and proxy tester: stdlib `asyncio` sockets, no `requests`
 - target: **ubuntu** (26.04 tested) only for now
 - tests: stdlib `unittest`, no pytest
-- runtime dependency: textual only. anything else needs the user's ok first.
+- runtime dependencies: textual and mitmproxy (both approved). anything else needs the user's ok first.
+- preload mode builds `assets/preload.c` with gcc on first use (cached in ~/.cache/sembunyika).
 
 ## naming
 
@@ -178,15 +179,9 @@ follow logski's:
 - in the live log, when an app's proxy dies: a `blocked` row with a hint line under it, and a bottom notice `! proxy dead · press f to fail over to the next one`.
 - the cat in the drafts is logski's art as a stand-in; the user will supply sembunyika's own.
 
-## open questions (ask the user)
+## open questions
 
-- proxies and apps on one screen (as drafted) or separate tabs?
-- health check: one line (as drafted) or a fuller panel?
-- force mode: use an existing `tun2socks` binary (recommended) or write our own?
-- https inspection: ok to depend on `mitmproxy`?
-- proxyscrape paid api: format still to be checked in their docs.
-- custom proxy endpoints (milestone 7): any url with one proxy per line, protocol picker for lines without one
-- nuitka single binary (milestone 9): bundle assets/preload.c and the mitmproxy dependency
+all answered, see `PLAN.md` ("decisions so far"). paid proxyscrape api and custom endpoints are in the backlog.
 
 ## cli mode
 
@@ -199,38 +194,36 @@ sembunyika test <proxy|file>...                    # test given proxies
 sembunyika run [--proxy P|--fastest] [--mode browser|preload|force] -- <cmd> [args]
 ```
 
-## layout (planned)
+## layout
 
 ```
-pyproject.toml
+pyproject.toml          uv project (textual, mitmproxy)
 src/sembunyika/
-  __main__.py   entry point, cli parsing
+  __main__.py   entry: no args → tui, else cli
+  cli.py        fetch / test / run
   app.py        textual app, screens, keybindings
-  feed.py       endpoints, fetching, proxy list
-  tester.py     testing proxies (exit ip, latency)
-  relay.py      local socks5 relay, per-app routing, connection log
-  upstream.py   connecting through http / socks4 / socks5 proxies
-  launch.py     browser / preload / force launchers
-  netns.py      namespaces + tun (force mode)
-  health.py     health checks
-  widgets/
-tests/
-scripts/build.sh
+  feed.py       proxyscrape json/text, proxy list, filters, ranking
+  tester.py     exit ip, latency, leak checks (https + plain-http x-forwarded-for)
+  upstream.py   http / socks4 / socks5 client side, tiny http client
+  relay.py      per-app socks5 listeners, kill switch, failover, port-80 fallback,
+                doh for force-mode dns, http entry for inspection
+  launch.py     browsers (temp profiles), preload library, auto mode (pick_mode)
+  elf.py        dynamic / static / go / setuid detection
+  netns.py      force mode: netns + veth + tun + tun2socks, real user env
+  force.py      force mode start/stop (cli + tui)
+  inspect_tls.py  https inspection with mitmproxy, our ca
+  health.py     health box checks
+  assets/       cat.txt (art), preload.c
+  widgets/      side, health box, proxy list, apps list, launch dialog,
+                live log, copy menu, popups
+tests/          unittest, fake servers on 127.0.0.1 (no internet)
 ```
 
-`proxy_tester.py` in the repo root is the prototype for `tester.py` and `upstream.py`.
+`proxy_tester.py` in the repo root was the prototype; it's no longer used.
 
-## milestones (draft, not started)
+## milestones
 
-1. **feed + tester:** fetch, test, ranked list in the tui, filter, copy with `y`, health bar, proxyscrape credit
-2. **relay + browser mode:** local relay, launch firefox/chromium through a picked proxy, live connection log
-3. **per-app proxies + kill switch:** several apps on different proxies, kill switch, failover option
-4. **force mode:** sudo detection, netns + tun, launch as the real user
-5. **preload mode:** fallback for cli tools
-6. **cli mode**
-7. **proxyscrape paid + custom endpoints**
-8. **https inspection** (opt-in)
-9. **nuitka build**
+status lives in `PLAN.md` (progress table): 1, 2, 3, 4, 5, 6 and 8 are done; 7 and 9 are in the backlog.
 
 ## working rules
 
@@ -259,5 +252,9 @@ scripts/build.sh
 - saving app → proxy assignments between sessions
 - country lookup for proxies without one
 - proxyscrape paid api (api key). its docs couldn't be found; build it once the format is known
+- force mode: try a go tool (`httpx`) as root. go's own resolver may ignore `options use-vc`; if so it fails to resolve (no leak) and needs a fix
+- force mode: try snap firefox inside the namespace (untested), check it runs as the user
+- force mode: confirm `ip route` on the host is unchanged while running
+- firefox https inspection needs `certutil` (libnss3-tools); maybe offer a hint in the health box
 - custom proxy endpoints (milestone 7): any url with one proxy per line, protocol picker for lines without one
 - nuitka single binary (milestone 9): bundle assets/preload.c and the mitmproxy dependency

@@ -2,6 +2,13 @@
 
 final plan, written 2026-12-12. `AGENTS.md` has the design and the rules; this file has the order of work, the decisions so far and the tests for each milestone. nothing is built yet. each milestone starts only after the user says go.
 
+## where we stopped (2026-12-12)
+
+- everything through milestone 8 is built and committed, 119 tests pass.
+- force mode was verified by the user as root with curl (exit ip = proxy ip, dns via doh).
+- next time: the three force-mode checks in `AGENTS.md` → backlog (go tool, snap firefox, host routes).
+- run tests: `uv run python -m unittest discover -s tests -t .`
+
 ## progress (2026-12-12)
 
 | milestone | state |
@@ -260,9 +267,4 @@ tests: the build script runs, and `./dist/sembunyika --help` works on a clean ub
 
 ## still open
 
-- tun2socks: existing binary or our own (before milestone 4)
-- preload: our own hook library or `proxychains4` (before milestone 5)
-- `mitmproxy` dependency (before milestone 8)
-- proxyscrape paid api format (before milestone 7)
-- country data from proxyscrape's free api (start of milestone 1)
-- order: keep force (4) before preload (5), or swap them
+nothing waiting on a decision. open items are in the backlog in `AGENTS.md`.
