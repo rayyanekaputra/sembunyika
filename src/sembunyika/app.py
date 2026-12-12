@@ -28,6 +28,7 @@ from .widgets.style import keys
 
 REFRESH_EVERY = 180  # seconds
 MIN_W_WITH_SIDE = 80  # narrower terminals hide the left column
+MIN_W_WITH_DETAIL = 130  # art 27 + list rows 56 + panel 46
 
 TABS = ["proxies", "apps"]
 
@@ -96,6 +97,10 @@ class MainScreen(Screen):
 
     def on_resize(self) -> None:
         self.query_one("#side").display = self.size.width >= MIN_W_WITH_SIDE
+        wide = self.size.width >= MIN_W_WITH_DETAIL
+        self.query_one(ProxyDetail).display = wide
+        self.plist.inline_error = not wide  # the panel shows the full error instead
+        self.plist.version += 1
 
     def draw_title(self) -> None:
         running = [a for a in self.alist.apps if not a.exited]

@@ -215,7 +215,7 @@ src/sembunyika/
   inspect_tls.py  https inspection with mitmproxy, our ca
   health.py     health box checks
   assets/       cat.txt (art), preload.c
-  widgets/      side, health box, proxy list, apps list, launch dialog,
+  widgets/      side, health box, proxy list + detail panel, apps list, launch dialog,
                 live log, copy menu, popups
 tests/          unittest, fake servers on 127.0.0.1 (no internet)
 ```

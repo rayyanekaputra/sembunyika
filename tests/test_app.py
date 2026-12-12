@@ -110,6 +110,14 @@ class Tui(unittest.IsolatedAsyncioTestCase):
         await pilot.pause()
         self.assertIn("used by   firefox", screen_text(app))
 
+    async def test_detail_hidden_when_narrow(self):
+        app, _ = await self.run_app(size=(110, 32))
+        self.assertFalse(app.main.query_one("#detail").display)
+        self.assertTrue(app.main.plist.inline_error)
+        app, _ = await self.run_app(size=(160, 32))
+        self.assertTrue(app.main.query_one("#detail").display)
+        self.assertFalse(app.main.plist.inline_error)
+
     async def test_tabs(self):
         app, pilot = await self.run_app()
         await pilot.press("tab")

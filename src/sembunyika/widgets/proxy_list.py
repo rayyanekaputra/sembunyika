@@ -53,6 +53,7 @@ class ProxyList(Widget):
         self.top = 0
         self.fetched_at: float | None = None
         self.status = "fetching proxies…"
+        self.inline_error = True  # off while the detail panel shows it
 
     # ── data ──
     def set_proxies(self, proxies: list[Proxy]) -> None:
@@ -112,7 +113,7 @@ class ProxyList(Widget):
         ms = f"{p.latency_ms:.0f}ms" if p.latency_ms is not None else ("…" if p.state == TESTING else "─")
         t.append(f"{ms:>6}  ", style="bold" if here and p.latency_ms else "")
         t.append_text(status_text(p))
-        if here and p.state == DEAD and p.error:
+        if here and self.inline_error and p.state == DEAD and p.error:
             t.append(f"  {p.error}", style="italic dim")
         return t
 
