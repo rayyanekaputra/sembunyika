@@ -18,18 +18,26 @@ from .style import keys
 CLIPBOARD_TOOLS = [["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]]
 
 
-def copy_text(app, text: str) -> None:
+def clipboard_tool(which=shutil.which) -> str | None:
+    """the first clipboard tool found, or None."""
+    return next((cmd[0] for cmd in CLIPBOARD_TOOLS if which(cmd[0])), None)
+
+
+def copy_text(app, text: str) -> str | None:
     """osc 52 asks the terminal to copy (works over ssh too); the system
-    tools cover terminals that ignore it."""
+    tools cover terminals that ignore it (gnome terminal, ptyxis).
+    returns the tool that copied, or None when only osc 52 was tried."""
     app.copy_to_clipboard(text)
     for cmd in CLIPBOARD_TOOLS:
         if shutil.which(cmd[0]):
             try:
-                subprocess.run(cmd, input=text.encode(), timeout=2, check=False,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                return
+                r = subprocess.run(cmd, input=text.encode(), timeout=2, check=False,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if r.returncode == 0:
+                    return cmd[0]
             except (OSError, subprocess.TimeoutExpired):
                 continue
+    return None
 
 
 class CopyMenu(ModalScreen[str | None]):

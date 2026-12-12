@@ -62,6 +62,12 @@ def find_browsers(which=shutil.which, exists=os.path.exists) -> list[str]:
     return found
 
 
+def clipboard_check(which=shutil.which) -> Check:
+    from .widgets.copy_menu import clipboard_tool
+    tool = clipboard_tool(which)
+    return Check("clipboard", bool(tool), tool or "none (sudo apt install wl-clipboard)")
+
+
 def local_checks() -> list[Check]:
     """checks that answer instantly (no network)."""
     root = is_root()
@@ -71,6 +77,7 @@ def local_checks() -> list[Check]:
         Check("tun", tun_present(), "/dev/net/tun"),
         Check("ip", ip_available(), "iproute2"),
         Check("browsers", bool(browsers), ", ".join(browsers) or "none found"),
+        clipboard_check(),
     ]
 
 

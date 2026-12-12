@@ -14,4 +14,6 @@ sudo uv run sembunyika run -- httpx -u https://x    # force mode: own network, n
 uv run python -m unittest discover -s tests -t .    # tests
 ```
 
+system packages: `sudo apt install wl-clipboard` (copy with `y`; gnome terminal ignores osc 52).
+
 see `AGENTS.md` and `PLAN.md`.

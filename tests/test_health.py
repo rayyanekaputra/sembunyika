@@ -19,7 +19,13 @@ class Health(unittest.TestCase):
         self.assertEqual(found, ["firefox", "chromium"])
 
     def test_local_checks_names(self):
-        self.assertEqual([c.name for c in health.local_checks()], ["root", "tun", "ip", "browsers"])
+        self.assertEqual([c.name for c in health.local_checks()], ["root", "tun", "ip", "browsers", "clipboard"])
+
+    def test_clipboard(self):
+        self.assertFalse(health.clipboard_check(lambda _: None).ok)
+        self.assertIn("wl-clipboard", health.clipboard_check(lambda _: None).detail)
+        c = health.clipboard_check(lambda n: "/usr/bin/xclip" if n == "xclip" else None)
+        self.assertEqual((c.ok, c.detail), (True, "xclip"))
 
 
 class Reachable(unittest.IsolatedAsyncioTestCase):

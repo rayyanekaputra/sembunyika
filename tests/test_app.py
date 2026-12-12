@@ -82,6 +82,15 @@ class Tui(unittest.IsolatedAsyncioTestCase):
             await pilot.press("down", "enter")
             copied.assert_called_once_with(app, "103.65.237.92:5678")
 
+    async def test_copy_without_clipboard_tool_warns(self):
+        app, pilot = await self.run_app()
+        with mock.patch.object(app_mod, "copy_text", return_value=None), \
+             mock.patch.object(app.main, "notify") as notify:
+            await pilot.press("y", "enter")
+            msg, kw = notify.call_args.args[0], notify.call_args.kwargs
+            self.assertIn("wl-clipboard", msg)
+            self.assertEqual(kw["severity"], "warning")
+
     async def test_tabs(self):
         app, pilot = await self.run_app()
         await pilot.press("tab")

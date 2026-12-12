@@ -199,8 +199,12 @@ class MainScreen(Screen):
 
         def done(text: str | None) -> None:
             if text:
-                copy_text(self.app, text)
-                self.notify(f"copied {text}", timeout=3)
+                if copy_text(self.app, text):
+                    self.notify(f"copied {text}", timeout=3)
+                else:
+                    self.notify(f"{text}\n! copied with osc 52 only. if paste is empty, "
+                                "install wl-clipboard: sudo apt install wl-clipboard",
+                                severity="warning", timeout=10)
 
         self.app.push_screen(CopyMenu(p), done)
 

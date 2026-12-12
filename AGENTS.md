@@ -78,6 +78,7 @@ shown at the top of the main screen, like a status bar, and in full with a key (
 - target: **ubuntu** (26.04 tested) only for now
 - tests: stdlib `unittest`, no pytest
 - runtime dependencies: textual and mitmproxy (both approved). anything else needs the user's ok first.
+- system dependency: `wl-clipboard` (approved) for `y` copy on wayland, since gnome terminal/ptyxis ignore osc 52. `xclip`/`xsel` also work on x11. the health box shows a clipboard check.
 - preload mode builds `assets/preload.c` with gcc on first use (cached in ~/.cache/sembunyika).
 
 ## naming
