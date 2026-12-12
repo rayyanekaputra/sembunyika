@@ -15,7 +15,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import feed, force, health, launch, netns, relay, tester
+from . import feed, force, health, inspect_tls, launch, netns, relay, tester
 
 MODES = launch.MODES
 browser_for = launch.browser_for
@@ -58,6 +58,8 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--proxy", help="use this proxy (protocol://ip:port). default: the fastest working one")
     r.add_argument("--mode", choices=MODES, default="auto")
     r.add_argument("--failover", action="store_true", help="if the proxy dies, move to the next one instead of blocking")
+    r.add_argument("--inspect", action="store_true",
+                   help="decrypt https with sembunyika's own ca and print each request (opt-in)")
     r.add_argument("-v", "--verbose", action="store_true", help="print every connection (cli tools only print failures)")
     r.add_argument("command", nargs=argparse.REMAINDER, help="-- <cmd> [args]")
     return ap
@@ -198,6 +200,9 @@ async def cmd_run(a) -> int:
         return p.state == feed.ALIVE and not p.leaks
 
     def on_event(route, c):
+        if c.request:
+            err(f"sembunyika: {time.strftime('%H:%M:%S')}  {c.request}  {c.status}")
+            return
         if c.note:
             err(f"sembunyika: {time.strftime('%H:%M:%S')}  ! {c.note}")
         elif c.ended is not None:
@@ -215,6 +220,14 @@ async def cmd_run(a) -> int:
     launched = None
     code = 0
     forced = None
+    inspector = inspect_tls.make_inspector(r, inspect_tls.ca_dir(netns.real_user().home)) if a.inspect else None
+
+    async def attach(rt):
+        if inspector is None:
+            return None
+        await inspect_tls.attach(r, inspector, rt)
+        return inspector.confdir / inspect_tls.CA_NAME
+
     try:
         if choice.mode == "force":
             urls = [x for x in command[1:] if "://" in x]
@@ -223,7 +236,7 @@ async def cmd_run(a) -> int:
             forced = await force.start(r, name, proxy, browser=browser,
                                        argv=None if browser else command,
                                        url=urls[0] if urls else launch.START_URL,
-                                       extra_args=extra, stdio_inherit=True)
+                                       extra_args=extra, stdio_inherit=True, before_launch=attach)
             route = forced.route
             route.failover = a.failover
             process = forced.launched.process
@@ -232,22 +245,27 @@ async def cmd_run(a) -> int:
             # a url argument replaces the start page; other arguments go to the browser
             urls = [x for x in command[1:] if "://" in x]
             extra = [x for x in command[1:] if "://" not in x]
-            launched = launch.prepare(browser, route.port, urls[0] if urls else launch.START_URL)
+            ca = await attach(route)
+            launched = launch.prepare(browser, route.port, urls[0] if urls else launch.START_URL, inspect_ca=ca)
             launched.argv[len(browser.exe):len(browser.exe)] = extra
             await launch.start(launched)
             process = launched.process
             err(f"{browser.name} started on relay port {route.port}. close it or press ctrl+c to stop.")
         else:
-            process = await launch.start_preload(command, lib, route.port)
+            ca = await attach(route)
+            process = await launch.start_preload(command, lib, route.port,
+                                                 extra_env=inspect_tls.tool_env(ca) if ca else None)
         loop = asyncio.get_running_loop()
         loop.add_signal_handler(signal.SIGINT, process.terminate)
         code = await process.wait()
-    except netns.ForceError as e:
+    except (netns.ForceError, inspect_tls.InspectError) as e:
         err(f"! {e}")
         code = 2
     finally:
         if forced:
             await forced.stop(r)
+        if inspector:
+            await inspector.stop()
         await r.stop()
         if launched:
             launched.cleanup()

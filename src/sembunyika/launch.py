@@ -143,7 +143,8 @@ class Launched:
 
 
 def prepare(b: Browser, port: int, url: str = START_URL, home: str | None = None,
-            host: str = "127.0.0.1", owner: tuple[int, int] | None = None) -> Launched:
+            host: str = "127.0.0.1", owner: tuple[int, int] | None = None,
+            inspect_ca: Path | None = None) -> Launched:
     """make the temporary profile and the command line (doesn't start anything).
     under sudo, `home` is the real user's home and `owner` their (uid, gid), so
     the browser (running as them) can use the profile."""
@@ -155,6 +156,17 @@ def prepare(b: Browser, port: int, url: str = START_URL, home: str | None = None
         argv = b.exe + firefox_args(profile, url)
     else:
         argv = b.exe + chromium_args(port, profile, url, host)
+    if inspect_ca is not None:
+        from . import inspect_tls
+
+        if b.kind == "firefox":
+            try:
+                inspect_tls.firefox_trust(profile, inspect_ca)
+            except inspect_tls.InspectError:
+                shutil.rmtree(profile, ignore_errors=True)
+                raise
+        else:
+            argv[len(b.exe):len(b.exe)] = inspect_tls.chromium_flags(inspect_ca)
     if owner is not None:
         chown_tree(parent, profile, *owner)
     return Launched(b, profile, argv=argv)
@@ -234,7 +246,7 @@ def preload_env(lib: Path, port: int, base: dict[str, str] | None = None) -> dic
 
 
 async def start_preload(argv: list[str], lib: Path, port: int, stdio_inherit: bool = True,
-                        log_path: Path | None = None):
+                        log_path: Path | None = None, extra_env: dict[str, str] | None = None):
     """run a program with the preload library pointed at its relay port."""
     if stdio_inherit:
         out = err = None
@@ -246,7 +258,7 @@ async def start_preload(argv: list[str], lib: Path, port: int, stdio_inherit: bo
         stdin = asyncio.subprocess.DEVNULL
     try:
         return await asyncio.create_subprocess_exec(
-            *argv, env=preload_env(lib, port), stdin=stdin, stdout=out, stderr=err,
+            *argv, env={**preload_env(lib, port), **(extra_env or {})}, stdin=stdin, stdout=out, stderr=err,
             start_new_session=not stdio_inherit,
         )
     finally:

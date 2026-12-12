@@ -297,11 +297,26 @@ class Relay:
             if method == "CONNECT":
                 host, _, port = target.rpartition(":")
                 host = host.strip("[]")
+                up = route.proxy.upstream()
                 try:
-                    r2, w2 = await upstream.open_via(route.proxy.upstream(), host, int(port), self.connect_timeout)
-                except (OSError, asyncio.TimeoutError, upstream.ProxyError) as e:
-                    if not isinstance(e, upstream.ProxyError) or proxy_level(e):
+                    r2, w2 = await upstream.open_via(up, host, int(port), self.connect_timeout)
+                except upstream.ProxyError as e:
+                    if up.protocol == "http" and int(port) == 80 and "refused connect" in str(e):
+                        # same fallback as without inspection: one absolute-url request
+                        writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
+                        await writer.drain()
+                        inner = await reader.readuntil(b"\r\n\r\n")
+                        auth = upstream.basic_auth(up.user, up.pwd or "") if up.user else None
+                        r2, w2 = await asyncio.wait_for(asyncio.open_connection(up.host, up.port), self.connect_timeout)
+                        w2.write(absolute_request(inner, host, 80, auth))
+                        await asyncio.gather(self.pipe_plain(reader, w2), self.pipe_plain(r2, writer))
+                        return
+                    if proxy_level(e):
                         self.proxy_failed(route)
+                    writer.write(b"HTTP/1.1 502 " + describe(e).encode()[:80] + b"\r\n\r\n")
+                    return
+                except (OSError, asyncio.TimeoutError) as e:
+                    self.proxy_failed(route)
                     writer.write(b"HTTP/1.1 502 " + describe(e).encode()[:80] + b"\r\n\r\n")
                     return
                 route.fails = 0
