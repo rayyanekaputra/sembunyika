@@ -9,7 +9,7 @@ final plan, written 2026-12-12. `AGENTS.md` has the design and the rules; this f
 | 1. feed + tester | **done**. country codes come from proxyscrape's json format. tests run over https, and http proxies get a plain-http leak check (catches x-forwarded-for) |
 | 2. relay + browser mode | **done**. one relay port per app (that's how the relay knows the app). verified in snap firefox and chrome: exit ip = proxy ip, dns resolved on the proxy |
 | 3. per-app proxies + kill switch | **done**. 3 failures in a row → re-test → block or fail over |
-| 4. force mode | **built, not yet run as root**. netns + veth + tun + `tun2socks` v2.7.0; unit-tested with a fake runner. ubuntu blocks unprivileged namespaces, so the real test needs `sudo` |
+| 4. force mode | **done**. netns + veth + tun + `tun2socks` v2.7.0. verified as root with curl: exit ip = proxy ip, dns via doh through the proxy. still to try: a go tool, snap firefox |
 | 5. preload mode | **done**. own `LD_PRELOAD` library (built with gcc on first use). verified: curl, python. go programs bypass libc, so they're detected and refused |
 | 6. cli mode | **done**. `run` picks browser / preload / force automatically, `--inspect` for https |
 | 7. custom endpoints | moved to the backlog |
