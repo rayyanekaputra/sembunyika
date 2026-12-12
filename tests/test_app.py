@@ -25,6 +25,13 @@ def screen_text(app) -> str:
     return "\n".join(s.text for s in app.screen._compositor.render_strips())
 
 
+class Tilde(unittest.TestCase):
+    def test_tilde(self):
+        from pathlib import Path
+        self.assertEqual(app_mod.tilde(Path.home() / ".cache" / "x.log"), "~/.cache/x.log")
+        self.assertEqual(app_mod.tilde(Path("/tmp/x.log")), "/tmp/x.log")
+
+
 class Tui(unittest.IsolatedAsyncioTestCase):
     async def run_app(self, size=(110, 32)):
         app = Sembunyika(network=False)

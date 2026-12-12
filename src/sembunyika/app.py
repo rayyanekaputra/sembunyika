@@ -33,6 +33,14 @@ MIN_W_WITH_DETAIL = 130  # art 27 + list rows 56 + panel 46
 TABS = ["proxies", "apps"]
 
 
+def tilde(path: Path) -> str:
+    """/home/you/x → ~/x, so notices don't show the username."""
+    try:
+        return "~/" + str(path.relative_to(Path.home()))
+    except ValueError:
+        return str(path)
+
+
 class MainScreen(Screen):
     AUTO_FOCUS = None  # keys go to the screen, not the (hidden) filter input
     BINDINGS = [
@@ -442,7 +450,7 @@ class Sembunyika(App):
             return
         launched = launch.Launched(None, None, process, argv, log)
         self.started(Running(name, route, launched, mode="preload"), proxy)
-        self.notify(f"{name} → {proxy.url} · output in {log}", timeout=6)
+        self.notify(f"{name} → {proxy.url} · output in {tilde(log)}", timeout=6)
 
     async def launch_forced(self, name, proxy, failover, browser=None, argv=None, log=None,
                             inspect: bool = False) -> None:
