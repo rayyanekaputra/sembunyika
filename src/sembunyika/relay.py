@@ -129,9 +129,20 @@ class Relay:
             if len(route.conns) > self.max_log:
                 del route.conns[: len(route.conns) - self.max_log]
             self.emit(route, conn)
+            up = route.proxy.upstream()
             try:
-                r2, w2 = await upstream.open_via(route.proxy.upstream(), host, port, self.connect_timeout)
-            except (OSError, asyncio.TimeoutError, upstream.ProxyError) as e:
+                r2, w2 = await upstream.open_via(up, host, port, self.connect_timeout)
+            except upstream.ProxyError as e:
+                if not (up.protocol == "http" and port == 80 and "refused connect" in str(e)):
+                    conn.status = f"failed: {describe(e)}"
+                    writer.write(socks5_reply(FAILURE))
+                    await writer.drain()
+                    return
+                # many http proxies only allow CONNECT to 443. plain http can
+                # still go through them as a classic proxy request instead.
+                w2 = await self.plain_http(route, up, reader, writer, conn)
+                return
+            except (OSError, asyncio.TimeoutError) as e:
                 # never fall back to a direct connection
                 conn.status = f"failed: {describe(e)}"
                 writer.write(socks5_reply(REFUSED if isinstance(e, ConnectionRefusedError) else FAILURE))
@@ -160,6 +171,25 @@ class Relay:
             if conn:
                 conn.ended = time.time()
                 self.emit(route, conn)
+
+    async def plain_http(self, route: Route, up, reader, writer, conn: Conn):
+        """send one http request as an absolute-url GET through an http proxy.
+
+        `Connection: close` makes the server end the connection after one
+        response, so we never have to find where a second request starts.
+        """
+        writer.write(socks5_reply(OK))
+        await writer.drain()
+        head = await reader.readuntil(b"\r\n\r\n")
+        auth = upstream.basic_auth(up.user, up.pwd or "") if up.user else None
+        r2, w2 = await asyncio.wait_for(asyncio.open_connection(up.host, up.port), self.connect_timeout)
+        w2.write(absolute_request(head, conn.host, conn.port, auth))
+        conn.up += len(head)
+        conn.status = "open"
+        self.emit(route, conn)
+        await asyncio.gather(self.pipe(reader, w2, conn, "up"), self.pipe(r2, writer, conn, "down"))
+        conn.status = "ok"
+        return w2
 
     async def handshake(self, reader, writer) -> tuple[str, int] | None:
         ver, n = await reader.readexactly(2)
@@ -204,6 +234,21 @@ class Relay:
                     writer.close()
             except (OSError, RuntimeError):
                 writer.close()
+
+
+def absolute_request(head: bytes, host: str, port: int, auth: str | None = None) -> bytes:
+    """turn `GET /path HTTP/1.1` into `GET http://host/path HTTP/1.1` (rfc 9112
+    §3.2.2, absolute-form), and ask for the connection to close afterwards."""
+    lines = head.decode("latin-1").split("\r\n")
+    method, target, version = (lines[0].split(" ", 2) + ["", ""])[:3]
+    if target.startswith("/"):
+        hostport = host if port == 80 else f"{host}:{port}"
+        target = f"http://{hostport}{target}"
+    keep = [l for l in lines[1:] if l and not l.lower().startswith(("connection:", "proxy-connection:", "proxy-authorization:"))]
+    keep.append("Connection: close")
+    if auth:
+        keep.append(f"Proxy-Authorization: Basic {auth}")
+    return ("\r\n".join([f"{method} {target} {version}", *keep]) + "\r\n\r\n").encode("latin-1")
 
 
 def describe(e: BaseException) -> str:

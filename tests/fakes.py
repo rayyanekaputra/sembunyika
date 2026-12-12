@@ -135,7 +135,12 @@ class Socks4Proxy(Server):
 
 
 class HttpProxy(Server):
-    """handles absolute-url GET (forwarded) and CONNECT (tunnel)."""
+    """handles absolute-url GET (forwarded) and CONNECT (tunnel).
+    with `connect_ports`, CONNECT is refused (403) to any other port."""
+
+    def __init__(self, connect_ports=None):
+        super().__init__()
+        self.connect_ports = connect_ports
 
     async def handle(self, reader, writer):
         try:
@@ -144,6 +149,9 @@ class HttpProxy(Server):
             method, target, _ = head.split(b"\r\n")[0].decode().split(" ")
             if method == "CONNECT":
                 host, port = target.rsplit(":", 1)
+                if self.connect_ports is not None and int(port) not in self.connect_ports:
+                    writer.write(b"HTTP/1.1 403 Forbidden\r\n\r\n")
+                    return
                 r2, w2 = await asyncio.open_connection(host, int(port))
                 writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
                 await writer.drain()

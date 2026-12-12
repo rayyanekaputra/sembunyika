@@ -15,6 +15,10 @@ from .feed import ALIVE, DEAD, TESTING, Proxy
 # any https site, so they'd be useless in a browser. the body is just the ip.
 IP_URL = "https://api.ipify.org/"
 REAL_IP_URL = IP_URL
+# http proxies see plain http in the clear and some add the real ip in an
+# X-Forwarded-For header (a "transparent" proxy). ipify reports the first ip
+# of that header, so a plain-http request shows the leak.
+LEAK_URL = "http://api.ipify.org/"
 TIMEOUT = 10.0
 CONCURRENCY = 100
 
@@ -33,7 +37,8 @@ async def real_ip(timeout: float = 10) -> str:
 
 
 async def test_proxy(
-    p: Proxy, real: str | None = None, timeout: float = TIMEOUT, url: str = IP_URL
+    p: Proxy, real: str | None = None, timeout: float = TIMEOUT, url: str = IP_URL,
+    leak_url: str = LEAK_URL,
 ) -> Proxy:
     """test one proxy in place and return it."""
     p.state = TESTING
@@ -46,10 +51,20 @@ async def test_proxy(
         p.latency_ms = (time.perf_counter() - start) * 1000
         p.leaks = real is not None and p.exit_ip == real
         p.state, p.error = ALIVE, ""
+        if p.protocol == "http" and real is not None and not p.leaks:
+            p.leaks = await leaks_on_plain_http(p, real, timeout, leak_url)
     except (OSError, asyncio.TimeoutError, ValueError, upstream.ProxyError) as e:
         p.state, p.latency_ms, p.exit_ip, p.leaks = DEAD, None, None, False
         p.error = describe(e)
     return p
+
+
+async def leaks_on_plain_http(p: Proxy, real: str, timeout: float, url: str) -> bool:
+    try:
+        r = await upstream.http_get(url, timeout, via=p.upstream())
+        return r.status == 200 and real in r.text()
+    except (OSError, asyncio.TimeoutError, ValueError, upstream.ProxyError):
+        return False  # plain http not working through it: nothing leaked
 
 
 def describe(e: BaseException) -> str:
@@ -69,6 +84,7 @@ async def test_all(
     concurrency: int = CONCURRENCY,
     timeout: float = TIMEOUT,
     url: str = IP_URL,
+    leak_url: str = LEAK_URL,
 ) -> None:
     """test many proxies, at most `concurrency` at once.
 
@@ -79,7 +95,7 @@ async def test_all(
 
     async def one(p: Proxy) -> None:
         async with slots:
-            await test_proxy(p, real, timeout, url)
+            await test_proxy(p, real, timeout, url, leak_url)
         if on_result:
             on_result(p)
 

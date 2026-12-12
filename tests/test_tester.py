@@ -25,7 +25,7 @@ class Tester(unittest.IsolatedAsyncioTestCase):
     async def test_each_protocol(self):
         for server, protocol in ((Socks5Proxy(), "socks5"), (Socks4Proxy(), "socks4"), (HttpProxy(), "http")):
             px = await self.proxy(server, protocol)
-            await tester.test_proxy(px, real="192.0.2.1", timeout=5, url=self.url)
+            await tester.test_proxy(px, real="192.0.2.1", timeout=5, url=self.url, leak_url=self.url)
             self.assertEqual((px.state, px.exit_ip, px.leaks), (ALIVE, EXIT, False), protocol)
             self.assertGreater(px.latency_ms, 0)
 
@@ -64,6 +64,35 @@ class Tester(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tester.parse_ip(" 1.2.3.4\n"), "1.2.3.4")
         with self.assertRaises(ValueError):
             tester.parse_ip("nope")
+
+
+class TransparentHttp(unittest.IsolatedAsyncioTestCase):
+    async def test_plain_http_leak(self):
+        tunnel = await IpServer(EXIT).start()  # what the tunnelled test sees
+        plain = await IpServer("192.0.2.1").start()  # plain http shows the real ip
+        proxy = await HttpProxy().start()
+        try:
+            px = Proxy("http", "127.0.0.1", proxy.port)
+            await tester.test_proxy(px, real="192.0.2.1", timeout=5, url=f"http://127.0.0.1:{tunnel.port}/",
+                                    leak_url=f"http://127.0.0.1:{plain.port}/")
+            self.assertEqual((px.state, px.exit_ip, px.leaks), (ALIVE, EXIT, True))
+        finally:
+            for s in (tunnel, plain, proxy):
+                await s.stop()
+
+    async def test_socks_skips_plain_check(self):
+        tunnel = await IpServer(EXIT).start()
+        plain = await IpServer("192.0.2.1").start()
+        proxy = await Socks5Proxy().start()
+        try:
+            px = Proxy("socks5", "127.0.0.1", proxy.port)
+            await tester.test_proxy(px, real="192.0.2.1", timeout=5, url=f"http://127.0.0.1:{tunnel.port}/",
+                                    leak_url=f"http://127.0.0.1:{plain.port}/")
+            self.assertFalse(px.leaks)
+            self.assertEqual(plain.seen, [])
+        finally:
+            for s in (tunnel, plain, proxy):
+                await s.stop()
 
 
 if __name__ == "__main__":

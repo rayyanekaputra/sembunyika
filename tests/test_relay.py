@@ -5,7 +5,7 @@ from sembunyika import relay, upstream
 from sembunyika.feed import Proxy
 from sembunyika.upstream import Upstream
 
-from .fakes import DeadPort, IpServer, Socks5Proxy
+from .fakes import DeadPort, HttpProxy, IpServer, Socks5Proxy, pipe
 
 
 class Relay(unittest.IsolatedAsyncioTestCase):
@@ -83,6 +83,59 @@ class Relay(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(OSError):
             await asyncio.open_connection("127.0.0.1", route.port)
         self.assertEqual(self.relay.routes, [])
+
+
+class PlainHttpFallback(unittest.IsolatedAsyncioTestCase):
+    def test_absolute_request(self):
+        head = b"GET /a?b=1 HTTP/1.1\r\nHost: x.io\r\nConnection: keep-alive\r\nProxy-Connection: x\r\n\r\n"
+        out = relay.absolute_request(head, "x.io", 80, "dTpw")
+        self.assertTrue(out.startswith(b"GET http://x.io/a?b=1 HTTP/1.1\r\n"))
+        self.assertIn(b"Connection: close\r\n", out)
+        self.assertNotIn(b"keep-alive", out)
+        self.assertNotIn(b"Proxy-Connection", out)
+        self.assertIn(b"Proxy-Authorization: Basic dTpw\r\n", out)
+        self.assertTrue(out.endswith(b"\r\n\r\n"))
+        self.assertIn(b"http://x.io:8080/", relay.absolute_request(b"GET / HTTP/1.1\r\n\r\n", "x.io", 8080))
+
+    async def test_port_80_through_connect_refusing_proxy(self):
+        ip = await IpServer("198.51.100.9").start()
+        # the fake ip server listens on a random port; pretend it is port 80
+        proxy = await HttpProxyMapping(ip.port).start()
+        r = relay.Relay(connect_timeout=3)
+        try:
+            route = await r.add("app", Proxy("http", "127.0.0.1", proxy.port))
+            resp = await upstream.http_get("http://web.test/", 5, via=Upstream("socks5", "127.0.0.1", route.port))
+            self.assertEqual(resp.text(), "198.51.100.9")
+            self.assertTrue(proxy.seen[-1].startswith(b"GET http://web.test/ HTTP/1.1"))
+            await asyncio.sleep(0.05)
+            self.assertEqual(route.conns[0].status, "ok")
+        finally:
+            await r.stop()
+            await proxy.stop()
+            await ip.stop()
+
+
+class HttpProxyMapping(HttpProxy):
+    """refuses CONNECT to port 80 and sends every GET to one local port."""
+
+    def __init__(self, real_port):
+        super().__init__(connect_ports={443})
+        self.real_port = real_port
+
+    async def handle(self, reader, writer):
+        try:
+            head = await reader.readuntil(b"\r\n\r\n")
+            self.seen.append(head)
+            if head.startswith(b"CONNECT"):
+                writer.write(b"HTTP/1.1 403 Forbidden\r\n\r\n")
+                return
+            path = head.split(b" ")[1].split(b"/", 3)[-1]
+            r2, w2 = await asyncio.open_connection("127.0.0.1", self.real_port)
+            w2.write(head.replace(head.split(b" ")[1], b"/" + path, 1))
+            await w2.drain()
+            await pipe(r2, writer)
+        finally:
+            writer.close()
 
 
 if __name__ == "__main__":
