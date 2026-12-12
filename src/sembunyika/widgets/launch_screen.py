@@ -23,8 +23,8 @@ def proxy_line(p: Proxy | None) -> Text:
     return t
 
 
-class LaunchScreen(ModalScreen[str | None]):
-    """returns the browser name to launch, or None."""
+class LaunchScreen(ModalScreen[tuple[str, bool] | None]):
+    """returns (browser name, failover) to launch, or None."""
 
     DEFAULT_CSS = """
     LaunchScreen { align: center middle; }
@@ -40,6 +40,7 @@ class LaunchScreen(ModalScreen[str | None]):
     BINDINGS = [
         Binding("up,k", "move(-1)", show=False),
         Binding("down,j", "move(1)", show=False),
+        Binding("left,right,h,l", "toggle_failover", show=False),
         Binding("enter", "launch", show=False),
         Binding("escape,q", "close", show=False),
     ]
@@ -49,6 +50,7 @@ class LaunchScreen(ModalScreen[str | None]):
         self.browsers = browsers
         self.proxy = proxy
         self.cursor = 0
+        self.failover = False  # default: kill switch
 
     def compose(self) -> ComposeResult:
         yield Static()
@@ -57,6 +59,7 @@ class LaunchScreen(ModalScreen[str | None]):
         box = self.query_one(Static)
         box.border_title = "launch an app"
         pairs = [("↑↓", "app")] if len(self.browsers) > 1 else []
+        pairs.append(("←→", "if dead"))
         if self.browsers and self.proxy:
             pairs.append(("enter", "launch"))
         box.border_subtitle = keys(*pairs, ("esc", "back"))
@@ -80,8 +83,12 @@ class LaunchScreen(ModalScreen[str | None]):
         t.append("auto: browser", style="bold")
         t.append("  temporary profile, no root\n", style="dim")
         t.append("\nif the proxy dies  ", style="dim")
-        t.append("block", style="bold")
-        t.append("  never a direct connection", style="dim")
+        for i, label in enumerate(("block + warn", "failover")):
+            here = (i == 1) == self.failover
+            t.append(("▸ " if here else "  ") + label + "    ", style="bold" if here else "dim")
+        hint = ("moves to the next working proxy with the same filters" if self.failover
+                else "the app goes offline. never a direct connection")
+        t.append("\n                  " + hint, style="italic dim")
         self.query_one(Static).update(t)
 
     def action_move(self, step: int) -> None:
@@ -89,9 +96,13 @@ class LaunchScreen(ModalScreen[str | None]):
             self.cursor = (self.cursor + step) % len(self.browsers)
             self.draw()
 
+    def action_toggle_failover(self) -> None:
+        self.failover = not self.failover
+        self.draw()
+
     def action_launch(self) -> None:
         if self.browsers and self.proxy:
-            self.dismiss(self.browsers[self.cursor])
+            self.dismiss((self.browsers[self.cursor], self.failover))
 
     def action_close(self) -> None:
         self.dismiss(None)

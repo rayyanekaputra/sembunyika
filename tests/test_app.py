@@ -115,7 +115,7 @@ class Tui(unittest.IsolatedAsyncioTestCase):
             self.assertIn("http 103.65.237.92:5678", text)
             self.assertIn("auto: browser", text)
             await pilot.press("down", "enter")
-            launched.assert_called_once_with("chrome", app.proxies[1])
+            launched.assert_called_once_with("chrome", app.proxies[1], False)
 
     async def test_dead_proxy_not_launched(self):
         app, pilot = await self.run_app()
@@ -158,6 +158,36 @@ class Tui(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("telemetry", screen_text(app))
         await pilot.press("escape")
         self.assertIsInstance(app.screen, type(app.main))
+
+    async def test_failover_toggle_in_dialog(self):
+        app, pilot = await self.run_app()
+        app.browsers = ["firefox"]
+        with mock.patch.object(Sembunyika, "launch_browser") as launched:
+            await pilot.press("enter", "right")
+            self.assertIn("▸ failover", screen_text(app))
+            await pilot.press("enter")
+            launched.assert_called_once_with("firefox", app.proxies[1], True)
+
+    async def test_dead_proxy_notice_and_fail_over(self):
+        app, pilot = await self.run_app()
+        route = await app.relay.add("firefox", app.proxies[0])
+        b = Browser("firefox", ["/bin/true"], "firefox")
+        app.main.alist.apps.append(Running("firefox", route, Launched(b, profile=__import__("pathlib").Path("/nonexistent"))))
+        app.relay.proxy_dead(route)
+        app.main.apps_changed()
+        await pilot.press("tab")
+        self.assertIn("✗ blocked", screen_text(app))
+        await pilot.press("enter")
+        await pilot.pause(0.6)
+        text = screen_text(app)
+        self.assertIn("! proxy dead (firefox) · press f to fail over", text)
+        self.assertIn("f fail over", text)
+        await pilot.press("f")
+        await pilot.pause(0.6)
+        self.assertFalse(route.dead)
+        self.assertIs(route.proxy, app.proxies[1])  # the fastest other alive one
+        self.assertIn("switched socks5://128.199.202.122:1080 → http://103.65.237.92:5678", screen_text(app))
+        self.assertNotIn("press f to fail over", screen_text(app))
 
 
 if __name__ == "__main__":

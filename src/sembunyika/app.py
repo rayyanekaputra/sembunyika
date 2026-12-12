@@ -236,7 +236,8 @@ class Sembunyika(App):
         self.proxies: list[feed.Proxy] = []
         self.real_ip: str | None = None
         self.dirty = False
-        self.relay = Relay(on_event=self.mark_dirty)
+        self.relay = Relay(on_event=self.mark_dirty, check=self.check_proxy,
+                           pick_next=self.next_proxy, on_dead=self.proxy_died)
         self.browsers: list[str] = []
 
     @property
@@ -311,19 +312,22 @@ class Sembunyika(App):
             return
         proxy = proxy or feed.best(self.proxies)
 
-        def chosen(name: str | None) -> None:
-            if name and proxy:
-                self.launch_browser(name, proxy)
+        def chosen(choice: tuple[str, bool] | None) -> None:
+            if choice and proxy:
+                self.launch_browser(choice[0], proxy, choice[1])
 
         self.push_screen(LaunchScreen(self.browsers, proxy), chosen)
 
     @work(group="launch")
-    async def launch_browser(self, name: str, proxy: feed.Proxy) -> None:
+    async def launch_browser(self, name: str, proxy: feed.Proxy, failover: bool = False) -> None:
         b = launch.find_browser(name)
         if b is None:
             self.notify(f"{name} not found", severity="error")
             return
         route = await self.relay.add(name, proxy)
+        route.failover = failover
+        f = self.main.plist.filter
+        route.filter = feed.Filter(f.protocol, f.text)  # failover keeps these
         launched = launch.prepare(b, route.port)
         try:
             await launch.start(launched)
@@ -362,6 +366,23 @@ class Sembunyika(App):
         p = app.launched.process
         if p is not None and p.returncode is None:
             p.terminate()  # watch_app finishes the cleanup
+
+    # ── kill switch ──
+    async def check_proxy(self, p: feed.Proxy) -> bool:
+        await tester.test_proxy(p, self.real_ip)
+        self.mark_dirty()
+        return p.state == feed.ALIVE and not p.leaks
+
+    def next_proxy(self, route) -> feed.Proxy | None:
+        others = [p for p in self.proxies if p is not route.proxy]
+        return feed.best(others, route.filter)
+
+    def proxy_died(self, route) -> None:
+        self.notify(
+            f"{route.app}: proxy dead, traffic blocked. open its live log and press f to fail over",
+            severity="warning", timeout=8,
+        )
+        self.main.apps_changed()
 
     def update_relay_check(self) -> None:
         n = sum(not a.exited for a in self.main.alist.apps)

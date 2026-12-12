@@ -10,7 +10,7 @@ from textual.widget import Widget
 
 from ..launch import Launched
 from ..relay import Route
-from .style import GREEN
+from .style import GREEN, RED
 
 
 @dataclass(eq=False)
@@ -50,12 +50,15 @@ class AppsList(Widget):
         t.append(f"{a.name:<10}", style="bold" if here else "")
         t.append(f"→ {p.protocol} {p.address:<22}  ", style="" if here else "dim")
         t.append(f"{a.mode:<9}", style="dim")
-        n = len(a.route.conns)
+        t.append(f"{'failover' if a.route.failover else 'kill switch':<13}", style="dim")
+        n = sum(not c.note for c in a.route.conns)
         if a.exited:
             t.append(f"○ closed · {n} conns", style="dim")
+        elif a.route.dead:
+            t.append("✗ blocked", style=f"bold {RED}")
         else:
             t.append("● ", style=GREEN)
-            t.append(f"{n} conns · {a.route.active} open · :{a.route.port}")
+            t.append(f"{n} conns · {a.route.active} open")
         return t
 
     def render(self) -> Text:

@@ -11,7 +11,7 @@ from textual.containers import Vertical
 from textual.reactive import reactive
 from textual.screen import Screen
 from textual.widget import Widget
-from textual.widgets import Input
+from textual.widgets import Input, Static
 
 from ..relay import Conn
 from .apps_list import Running
@@ -37,6 +37,10 @@ def status_style(s: str) -> str:
 def conn_row(c: Conn, host_w: int = 30) -> Text:
     t = Text()
     t.append(time.strftime("%H:%M:%S", time.localtime(c.started)) + "  ", style="dim")
+    if c.note:
+        t.append(f"{c.app:<9}", style="dim")
+        t.append("! " + c.note, style=f"bold {AMBER}")
+        return t
     t.append(f"{c.app:<9}", style="dim")
     target = c.target if len(c.target) <= host_w else c.target[: host_w - 1] + "…"
     t.append(f"{target:<{host_w}}  ")
@@ -83,6 +87,7 @@ class LogScreen(Screen):
     BINDINGS = [
         Binding("space", "pause", show=False),
         Binding("slash", "filter", show=False),
+        Binding("f", "fail_over", show=False),
         Binding("escape", "back", show=False),
         Binding("q", "app.quit", show=False),
     ]
@@ -96,6 +101,7 @@ class LogScreen(Screen):
         with Vertical(id="frame"):
             yield Input(placeholder="host contains…", id="logfilter", disabled=True)
             yield LogView(self.apps)
+            yield Static(id="deadnote")
 
     @property
     def view(self) -> LogView:
@@ -115,13 +121,39 @@ class LogScreen(Screen):
         state = "[#ffaf00]❚❚ paused[/]" if self.view.frozen is not None else (
             "[#87d787]● live[/]" if live else "[dim]○ closed[/dim]")
         proxies = " · ".join(sorted({f"{a.route.proxy.protocol} {a.route.proxy.address}" for a in self.apps}))
-        frame.border_title = f"[b]{self.title_text}[/b] {state} ── {proxies} ── kill switch"
+        policies = " · ".join(sorted({"failover" if a.route.failover else "kill switch" for a in self.apps}))
+        frame.border_title = f"[b]{self.title_text}[/b] {state} ── {proxies} ── {policies}"
+        dead = self.dead_apps()
+        note = self.query_one("#deadnote", Static)
+        note.display = bool(dead)
+        if dead:
+            names = ", ".join(a.name for a in dead)
+            note.update(f"[b #ffaf00]! proxy dead ({names}) · press [b]f[/b] to fail over to the next one[/]")
         box = self.query_one("#logfilter", Input)
         if box.display and not box.disabled:
             frame.border_subtitle = keys(("enter", "done"), ("esc", "close"))
         else:
-            frame.border_subtitle = keys(("space", "resume" if self.view.frozen is not None else "pause"),
-                                         ("/", "filter"), ("esc", "back"))
+            pairs = [("space", "resume" if self.view.frozen is not None else "pause"), ("/", "filter")]
+            if self.can_fail_over():
+                pairs.append(("f", "fail over"))
+            frame.border_subtitle = keys(*pairs, ("esc", "back"))
+
+    def dead_apps(self) -> list[Running]:
+        return [a for a in self.apps if a.route.dead and not a.exited]
+
+    def can_fail_over(self) -> bool:
+        # one app: fail over any time. all apps: only the dead ones
+        live = [a for a in self.apps if not a.exited]
+        return bool(self.dead_apps()) or len(live) == 1 and len(self.apps) == 1
+
+    def action_fail_over(self) -> None:
+        if not self.can_fail_over():
+            return
+        targets = self.dead_apps() or [a for a in self.apps if not a.exited]
+        for a in targets:
+            if not self.app.relay.fail_over(a.route):
+                self.notify("no other working proxy yet", severity="warning", timeout=3)
+        self.tick()
 
     def action_pause(self) -> None:
         self.view.frozen = None if self.view.frozen is not None else list(self.view.conns())
