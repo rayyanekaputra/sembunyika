@@ -5,11 +5,15 @@ from __future__ import annotations
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
+from textual.containers import Vertical as Vertical_
 from textual.screen import ModalScreen
-from textual.widgets import Static
+from textual.widgets import Input, Static
 
 from ..feed import Proxy
-from .style import RED, keys
+from ..launch import pick_mode
+from .style import AMBER, RED, keys
+
+OTHER = "other command…"
 
 
 def proxy_line(p: Proxy | None) -> Text:
@@ -23,24 +27,31 @@ def proxy_line(p: Proxy | None) -> Text:
     return t
 
 
-class LaunchScreen(ModalScreen[tuple[str, bool] | None]):
-    """returns (browser name, failover) to launch, or None."""
+class LaunchScreen(ModalScreen[tuple[str, str, bool] | None]):
+    """returns (kind, what, failover): ("browser", "firefox", …) or
+    ("command", "python3 iloveyou.py", …). None if cancelled."""
 
     DEFAULT_CSS = """
     LaunchScreen { align: center middle; }
-    LaunchScreen > Static {
-        width: 62;
+    LaunchScreen > Vertical {
+        width: 66;
         height: auto;
-        padding: 1 2;
         border: round $foreground 40%;
         border-subtitle-align: right;
         background: $surface;
+    }
+    LaunchScreen #cmd { display: none; margin: 0 2; border: tall $foreground 30%; }
+    LaunchScreen Static {
+        width: 100%;
+        height: auto;
+        padding: 1 2;
     }
     """
     BINDINGS = [
         Binding("up,k", "move(-1)", show=False),
         Binding("down,j", "move(1)", show=False),
-        Binding("left,right,h,l", "toggle_failover", show=False),
+        Binding("left,right", "toggle_failover", show=False),
+        Binding("ctrl+f", "toggle_failover", show=False, priority=True),
         Binding("enter", "launch", show=False),
         Binding("escape,q", "close", show=False),
     ]
@@ -48,61 +59,115 @@ class LaunchScreen(ModalScreen[tuple[str, bool] | None]):
     def __init__(self, browsers: list[str], proxy: Proxy | None) -> None:
         super().__init__()
         self.browsers = browsers
+        self.apps = [*browsers, OTHER]
         self.proxy = proxy
         self.cursor = 0
         self.failover = False  # default: kill switch
 
     def compose(self) -> ComposeResult:
-        yield Static()
+        with Vertical_():
+            yield Static(id="top")
+            yield Input(placeholder="e.g. python3 iloveyou.py", id="cmd", disabled=True)
+            yield Static(id="bottom")
+
+    @property
+    def on_other(self) -> bool:
+        return self.apps[self.cursor] == OTHER
 
     def on_mount(self) -> None:
-        box = self.query_one(Static)
-        box.border_title = "launch an app"
-        pairs = [("↑↓", "app")] if len(self.browsers) > 1 else []
-        pairs.append(("←→", "if dead"))
-        if self.browsers and self.proxy:
-            pairs.append(("enter", "launch"))
-        box.border_subtitle = keys(*pairs, ("esc", "back"))
+        self.query_one(Vertical_).border_title = "launch an app"
         self.draw()
+
+    def draw_footer(self) -> None:
+        pairs = [("↑↓", "app"), ("ctrl+f" if self.on_other else "←→", "if dead")]
+        if self.proxy:
+            pairs.append(("enter", "launch"))
+        self.query_one(Vertical_).border_subtitle = keys(*pairs, ("esc", "back"))
+
+    def mode_line(self) -> Text:
+        t = Text()
+        if not self.on_other:
+            t.append("auto: browser", style="bold")
+            t.append("  temporary profile, no root", style="dim")
+            return t
+        cmd = self.query_one("#cmd", Input).value.strip()
+        if not cmd:
+            t.append("auto", style="bold")
+            t.append("  picked from the command", style="dim")
+            return t
+        choice = pick_mode(cmd.split()[0])
+        if choice.mode is None:
+            t.append("can't run: ", style=f"bold {RED}")
+            t.append(choice.reason, style=RED)
+        elif choice.mode == "force":
+            t.append("auto: force", style=f"bold {AMBER}")
+            t.append("  not built yet", style="dim")
+        else:
+            t.append(f"auto: {choice.mode}", style="bold")
+            t.append(f"  {choice.reason}", style="dim")
+        return t
 
     def draw(self) -> None:
         t = Text()
-        t.append("app      ", style="dim")
-        if not self.browsers:
-            t.append("no browser found", style=f"italic {RED}")
-        for i, name in enumerate(self.browsers):
+        t.append("\napp      ", style="dim")
+        for i, name in enumerate(self.apps):
             if i:
-                t.append("         ")
+                t.append("\n         ")
             here = i == self.cursor
-            t.append(("▸ " if here else "  ") + name + "\n", style="bold" if here else "dim")
+            t.append(("▸ " if here else "  ") + name, style="bold" if here else "dim")
         if not self.browsers:
-            t.append("\n")
-        t.append("\nproxy    ", style="dim")
+            t.append("\n           (no browser found)", style="italic dim")
+        self.query_one("#top", Static).update(t)
+
+        box = self.query_one("#cmd", Input)
+        if self.on_other and box.disabled:
+            box.disabled = False
+            box.display = True
+            box.focus()
+        elif not self.on_other and not box.disabled:
+            box.display = False
+            box.disabled = True
+            self.set_focus(None)
+
+        t = Text()
+        t.append("proxy    ", style="dim")
         t.append_text(proxy_line(self.proxy))
         t.append("\n\nmode     ", style="dim")
-        t.append("auto: browser", style="bold")
-        t.append("  temporary profile, no root\n", style="dim")
-        t.append("\nif the proxy dies  ", style="dim")
+        t.append_text(self.mode_line())
+        t.append("\n\nif the proxy dies  ", style="dim")
         for i, label in enumerate(("block + warn", "failover")):
             here = (i == 1) == self.failover
             t.append(("▸ " if here else "  ") + label + "    ", style="bold" if here else "dim")
-        hint = ("moves to the next working proxy with the same filters" if self.failover
-                else "the app goes offline. never a direct connection")
-        t.append("\n                  " + hint, style="italic dim")
-        self.query_one(Static).update(t)
+        hint = ("moves to the next working proxy, same filters" if self.failover
+                else "the app goes offline, never a direct connection")
+        t.append("\n" + hint + "\n", style="italic dim")
+        self.query_one("#bottom", Static).update(t)
+        self.draw_footer()
 
     def action_move(self, step: int) -> None:
-        if self.browsers:
-            self.cursor = (self.cursor + step) % len(self.browsers)
-            self.draw()
+        self.cursor = (self.cursor + step) % len(self.apps)
+        self.draw()
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        self.draw()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        self.action_launch()
 
     def action_toggle_failover(self) -> None:
         self.failover = not self.failover
         self.draw()
 
     def action_launch(self) -> None:
-        if self.browsers and self.proxy:
-            self.dismiss((self.browsers[self.cursor], self.failover))
+        if not self.proxy:
+            return
+        if self.on_other:
+            cmd = self.query_one("#cmd", Input).value.strip()
+            choice = pick_mode(cmd.split()[0]) if cmd else None
+            if choice and choice.mode == "preload":
+                self.dismiss(("command", cmd, self.failover))
+            return
+        self.dismiss(("browser", self.apps[self.cursor], self.failover))
 
     def action_close(self) -> None:
         self.dismiss(None)

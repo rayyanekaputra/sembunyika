@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from pathlib import Path
 
 from textual import work
 from textual.app import App, ComposeResult
@@ -312,9 +313,14 @@ class Sembunyika(App):
             return
         proxy = proxy or feed.best(self.proxies)
 
-        def chosen(choice: tuple[str, bool] | None) -> None:
-            if choice and proxy:
-                self.launch_browser(choice[0], proxy, choice[1])
+        def chosen(choice: tuple[str, str, bool] | None) -> None:
+            if not choice or not proxy:
+                return
+            kind, what, failover = choice
+            if kind == "browser":
+                self.launch_browser(what, proxy, failover)
+            else:
+                self.launch_command(what, proxy, failover)
 
         self.push_screen(LaunchScreen(self.browsers, proxy), chosen)
 
@@ -324,10 +330,7 @@ class Sembunyika(App):
         if b is None:
             self.notify(f"{name} not found", severity="error")
             return
-        route = await self.relay.add(name, proxy)
-        route.failover = failover
-        f = self.main.plist.filter
-        route.filter = feed.Filter(f.protocol, f.text)  # failover keeps these
+        route = await self.add_route(name, proxy, failover)
         launched = launch.prepare(b, route.port)
         try:
             await launch.start(launched)
@@ -336,15 +339,58 @@ class Sembunyika(App):
             launched.cleanup()
             self.notify(f"could not start {name}: {e}", severity="error")
             return
-        app = Running(name, route, launched)
+        self.started(Running(name, route, launched), proxy)
+        self.notify(f"{name} → {proxy.url}", timeout=3)
+
+    async def add_route(self, name: str, proxy: feed.Proxy, failover: bool):
+        route = await self.relay.add(name, proxy)
+        route.failover = failover
+        f = self.main.plist.filter
+        route.filter = feed.Filter(f.protocol, f.text)  # failover keeps these
+        return route
+
+    def started(self, app: Running, proxy: feed.Proxy) -> None:
         self.main.alist.apps.append(app)
         self.main.alist.cursor = len(self.main.alist.apps) - 1
         self.update_relay_check()
         self.main.apps_changed()
         if self.main.tab != "apps":
             self.main.action_switch_tab()
-        self.notify(f"{name} → {proxy.url}", timeout=3)
         self.watch_app(app)
+
+    @work(group="launch")
+    async def launch_command(self, cmdline: str, proxy: feed.Proxy, failover: bool = False) -> None:
+        """any program, through the preload library. its output goes to a log
+        file, since the tui owns the terminal."""
+        import shlex
+
+        try:
+            argv = shlex.split(cmdline)
+        except ValueError as e:
+            self.notify(f"can't read that command: {e}", severity="error")
+            return
+        choice = launch.pick_mode(argv[0])
+        if choice.mode != "preload":
+            self.notify(choice.reason if choice.mode is None else f"{choice.mode} mode isn't built yet",
+                        severity="error", timeout=6)
+            return
+        try:
+            lib = await asyncio.to_thread(launch.preload_library)
+        except launch.PreloadError as e:
+            self.notify(str(e), severity="error", timeout=8)
+            return
+        name = Path(argv[0]).name
+        route = await self.add_route(name, proxy, failover)
+        log = Path.home() / ".cache" / "sembunyika" / "logs" / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}.log"
+        try:
+            process = await launch.start_preload(argv, lib, route.port, stdio_inherit=False, log_path=log)
+        except OSError as e:
+            await self.relay.remove(route)
+            self.notify(f"could not start {name}: {e}", severity="error")
+            return
+        launched = launch.Launched(None, None, process, argv, log)
+        self.started(Running(name, route, launched, mode="preload"), proxy)
+        self.notify(f"{name} → {proxy.url} · output in {log}", timeout=6)
 
     @work(group="watch")
     async def watch_app(self, app: Running) -> None:

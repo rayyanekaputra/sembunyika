@@ -189,6 +189,31 @@ class Tui(unittest.IsolatedAsyncioTestCase):
         self.assertIn("switched socks5://128.199.202.122:1080 → http://103.65.237.92:5678", screen_text(app))
         self.assertNotIn("press f to fail over", screen_text(app))
 
+    async def test_other_command(self):
+        app, pilot = await self.run_app()
+        app.browsers = ["firefox"]
+        with mock.patch.object(Sembunyika, "launch_command") as launched:
+            await pilot.press("enter", "down")
+            self.assertIn("other command", screen_text(app))
+            for ch in "python3 -V":
+                await pilot.press("space" if ch == " " else ch)
+            await pilot.pause(0.1)
+            self.assertIn("auto: preload", screen_text(app))
+            await pilot.press("enter")
+            launched.assert_called_once_with("python3 -V", app.proxies[1], False)
+
+    async def test_other_command_refused(self):
+        app, pilot = await self.run_app()
+        app.browsers = []
+        with mock.patch.object(Sembunyika, "launch_command") as launched:
+            await pilot.press("enter")
+            for ch in "nope-xyz":
+                await pilot.press(ch)
+            await pilot.pause(0.1)
+            self.assertIn("can't run", screen_text(app))
+            await pilot.press("enter")
+            launched.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

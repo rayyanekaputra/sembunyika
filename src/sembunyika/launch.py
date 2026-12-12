@@ -131,13 +131,15 @@ def chromium_args(port: int, profile: Path, url: str) -> list[str]:
 
 @dataclass
 class Launched:
-    browser: Browser
-    profile: Path
+    browser: Browser | None  # None for a command (preload / force)
+    profile: Path | None  # temporary browser profile, deleted on cleanup
     process: asyncio.subprocess.Process | None = None
     argv: list[str] = field(default_factory=list)
+    log: Path | None = None  # where a command's output goes (tui)
 
     def cleanup(self) -> None:
-        shutil.rmtree(self.profile, ignore_errors=True)
+        if self.profile is not None:
+            shutil.rmtree(self.profile, ignore_errors=True)
 
 
 def prepare(b: Browser, port: int, url: str = START_URL, home: str | None = None) -> Launched:
