@@ -4,7 +4,7 @@ Source demo/common.tape
 
 # start off-camera, give the feed time to fetch and test proxies
 Hide
-Type "uv run sembunyika" Enter
+Type "SEMBUNYIKA_HIDE_IP=1 uv run sembunyika" Enter
 Sleep 10s
 Show
 

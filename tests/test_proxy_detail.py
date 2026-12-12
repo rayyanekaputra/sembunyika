@@ -1,4 +1,5 @@
 import unittest
+from unittest import mock
 
 from sembunyika.feed import ALIVE, DEAD, TESTING, Proxy
 from sembunyika.widgets.proxy_detail import detail_text, latency_bar
@@ -40,3 +41,10 @@ class Detail(unittest.TestCase):
     def test_bar(self):
         self.assertEqual(latency_bar(10).plain, "▇▁▁▁▁▁▁▁")
         self.assertEqual(latency_bar(99999).plain, "▇" * 8)
+
+    def test_hide_ip_masks_leaking_exit_ip(self):
+        p = Proxy("http", "45.12.30.1", 8080, state=ALIVE, exit_ip="36.1.2.3", leaks=True)
+        with mock.patch.dict("os.environ", {"SEMBUNYIKA_HIDE_IP": "1"}):
+            t = detail_text(p, []).plain
+        self.assertNotIn("36.1.2.3", t)
+        self.assertIn("hidden", t)

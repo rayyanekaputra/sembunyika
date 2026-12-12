@@ -153,6 +153,10 @@ in the tui: `t` on a proxy tests it, and the live log filling up while you brows
 - apps that pin certificates will refuse to connect when https inspection is on. that's expected
 - preload mode misses static binaries, udp and custom dns. use force mode for those
 
+## recording demos
+
+`SEMBUNYIKA_HIDE_IP=1 uv run sembunyika` hides your real ip on screen (health box, and the exit ip of leaking proxies). the vhs tapes in `demo/` use it: `vhs demo/1-overview.tape`.
+
 ## tests
 
 ```

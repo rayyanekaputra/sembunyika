@@ -91,6 +91,14 @@ async def endpoint_reachable(url: str = feed.PROXYSCRAPE, timeout: float = 10) -
         return Check(name, False, tester.describe(e))
 
 
+def shown_real_ip(c: Check, env=os.environ) -> Check:
+    """SEMBUNYIKA_HIDE_IP=1 hides the real ip on screen (for demos and
+    screenshots). leak checks still use the real value."""
+    if env.get("SEMBUNYIKA_HIDE_IP") == "1" and c.ok is not False:
+        return Check(c.name, c.ok, "hidden")
+    return c
+
+
 async def real_ip_check() -> Check:
     try:
         return Check("real ip", None, await tester.real_ip())

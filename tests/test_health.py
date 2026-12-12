@@ -21,6 +21,13 @@ class Health(unittest.TestCase):
     def test_local_checks_names(self):
         self.assertEqual([c.name for c in health.local_checks()], ["root", "tun", "ip", "browsers", "clipboard"])
 
+    def test_hide_real_ip(self):
+        c = health.Check("real ip", None, "36.1.2.3")
+        self.assertEqual(health.shown_real_ip(c, {}).detail, "36.1.2.3")
+        self.assertEqual(health.shown_real_ip(c, {"SEMBUNYIKA_HIDE_IP": "1"}).detail, "hidden")
+        err = health.Check("real ip", False, "timed out")  # errors stay visible
+        self.assertEqual(health.shown_real_ip(err, {"SEMBUNYIKA_HIDE_IP": "1"}).detail, "timed out")
+
     def test_clipboard(self):
         self.assertFalse(health.clipboard_check(lambda _: None).ok)
         self.assertIn("wl-clipboard", health.clipboard_check(lambda _: None).detail)

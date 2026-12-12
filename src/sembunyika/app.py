@@ -304,7 +304,7 @@ class Sembunyika(App):
         plist = self.main.plist
         if self.real_ip is None:
             c = await health.real_ip_check()
-            box.set(c)
+            box.set(health.shown_real_ip(c))
             if c.ok is not False:
                 self.real_ip = c.detail
         plist.status = "fetching proxies…"

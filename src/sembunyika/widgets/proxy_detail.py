@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 from rich.markup import escape
 from rich.text import Text
 from textual.widgets import Static
@@ -36,7 +38,10 @@ def detail_text(p: Proxy | None, used_by: list[str]) -> Text:
     else:
         lines.append(row("latency", Text("…" if p.state == TESTING else "─", style="dim")))
 
-    lines.append(row("exit ip", p.exit_ip or Text("─", style="dim")))
+    exit_ip = p.exit_ip
+    if exit_ip and p.leaks and os.environ.get("SEMBUNYIKA_HIDE_IP") == "1":
+        exit_ip = "hidden (your real ip)"  # a leaking proxy's exit ip is the user's own
+    lines.append(row("exit ip", exit_ip or Text("─", style="dim")))
 
     status = status_text(p)
     if p.state == ALIVE and not p.leaks:

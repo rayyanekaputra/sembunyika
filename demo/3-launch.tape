@@ -3,7 +3,7 @@ Output demo/3-launch.gif
 Source demo/common.tape
 
 Hide
-Type "uv run sembunyika" Enter
+Type "SEMBUNYIKA_HIDE_IP=1 uv run sembunyika" Enter
 Sleep 10s
 Show
 
