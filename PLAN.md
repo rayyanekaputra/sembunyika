@@ -2,6 +2,20 @@
 
 final plan, written 2026-12-12. `AGENTS.md` has the design and the rules; this file has the order of work, the decisions so far and the tests for each milestone. nothing is built yet. each milestone starts only after the user says go.
 
+## progress (2026-12-12)
+
+| milestone | state |
+|---|---|
+| 1. feed + tester | **done**. country codes come from proxyscrape's json format. tests run over https, and http proxies get a plain-http leak check (catches x-forwarded-for) |
+| 2. relay + browser mode | **done**. one relay port per app (that's how the relay knows the app). verified in snap firefox and chrome: exit ip = proxy ip, dns resolved on the proxy |
+| 3. per-app proxies + kill switch | **done**. 3 failures in a row → re-test → block or fail over |
+| 4. force mode | waiting: tun2socks decision |
+| 5. preload mode | waiting: own hook library or proxychains4 |
+| 6. cli mode | **done** for browsers. `run` refuses other apps until 4/5 exist |
+| 7. paid + custom endpoints | not started (paid api format must be read from docs first) |
+| 8. https inspection | waiting: mitmproxy decision |
+| 9. nuitka build | not started |
+
 ## decisions so far
 
 - proxies and apps are **separate tabs**.

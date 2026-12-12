@@ -3,8 +3,12 @@
 makassar-bahasa dialect for "hide me". pick an app, pick a proxy, and everything that app sends goes through it.
 
 ```
-uv run sembunyika
-uv run python -m unittest discover -s tests -v
+uv run sembunyika                                   # the tui
+uv run sembunyika fetch --protocol socks5 -o w.txt  # fetch + test, print working proxies
+uv run sembunyika test socks5://1.2.3.4:1080 w.txt  # test given proxies
+uv run sembunyika run -- firefox                    # firefox through the fastest working proxy
+uv run sembunyika run --failover --country sg -- google-chrome
+uv run python -m unittest discover -s tests -t .    # tests
 ```
 
 see `AGENTS.md` and `PLAN.md`.
