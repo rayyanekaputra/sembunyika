@@ -10,10 +10,11 @@ from collections.abc import Callable
 from . import upstream
 from .feed import ALIVE, DEAD, TESTING, Proxy
 
-# plain http on purpose: every proxy type can carry it (http proxies get an
-# absolute-url GET, socks proxies a tunnel), and the body is just the ip.
-IP_URL = "http://api.ipify.org/"
-REAL_IP_URL = "https://api.ipify.org/"
+# https on purpose: http proxies must then accept CONNECT (a tunnel), which
+# many free ones refuse. those still pass a plain-http test but can't load
+# any https site, so they'd be useless in a browser. the body is just the ip.
+IP_URL = "https://api.ipify.org/"
+REAL_IP_URL = IP_URL
 TIMEOUT = 10.0
 CONCURRENCY = 100
 
